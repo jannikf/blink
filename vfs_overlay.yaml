@@ -1,0 +1,11 @@
+version: 0
+roots:
+  - name: "/Library/Developer/CommandLineTools/usr/include/swift"
+    type: directory
+    contents:
+      - name: "bridging"
+        type: file
+        external-contents: "/Library/Developer/CommandLineTools/usr/include/swift/bridging"
+      - name: "bridging.modulemap"
+        type: file
+        external-contents: "/Library/Developer/CommandLineTools/usr/include/swift/bridging.modulemap"
