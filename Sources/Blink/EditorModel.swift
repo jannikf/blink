@@ -427,18 +427,18 @@ final class EditorDocument: ObservableObject {
         let imageRect = CGRect(x: pad, y: pad, width: CGFloat(content.width), height: CGFloat(content.height))
         let radius = min(background.cornerRadius * scale, imageRect.width / 2, imageRect.height / 2)
         let shape = CGPath(roundedRect: imageRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        if background.shadow {
-            ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 34 * scale, color: NSColor.black.withAlphaComponent(0.38).cgColor)
-            ctx.addPath(shape)
-            ctx.setFillColor(NSColor.black.cgColor)
-            ctx.fillPath()
-            ctx.restoreGState()
-        }
+        // The shadow is cast by the screenshot's own pixels (via a transparency layer), so
+        // transparent parts — like the margin around a window capture — show the gradient
+        // instead of a black backing.
         ctx.saveGState()
+        if background.shadow {
+            ctx.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 34 * scale, color: NSColor.black.withAlphaComponent(0.38).cgColor)
+        }
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         ctx.addPath(shape)
         ctx.clip()
         ctx.draw(content, in: imageRect)
+        ctx.endTransparencyLayer()
         ctx.restoreGState()
         return ctx.makeImage()
     }

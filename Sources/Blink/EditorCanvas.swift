@@ -188,10 +188,24 @@ final class EditorCanvasView: NSView, NSTextFieldDelegate, NSMenuItemValidation 
         let radius = pad > 0 ? min(background.cornerRadius * document.scale * t.zoom, imageFrame.width / 2, imageFrame.height / 2) : 0
         let imageShape = CGPath(roundedRect: imageFrame, cornerWidth: radius, cornerHeight: radius, transform: nil)
 
+        /// The screenshot and its annotations, in image coordinates.
+        func drawContent() {
+            ctx.saveGState()
+            ctx.translateBy(x: t.origin.x, y: t.origin.y)
+            ctx.scaleBy(x: t.zoom, y: t.zoom)
+            ctx.translateBy(x: -region.minX, y: -region.minY)
+            ctx.interpolationQuality = t.zoom * document.scale > 2 ? .none : .high
+            AnnotationRenderer.drawImage(document.baseImage, in: document.imageRect, ctx: ctx)
+            var shown = document.annotations
+            if let draft { shown.append(draft) }
+            AnnotationRenderer.drawAll(shown, in: ctx, document: document, skipping: editingAnnotationID)
+            ctx.restoreGState()
+        }
+
         if pad > 0 {
             let box = imageFrame.insetBy(dx: -pad, dy: -pad)
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 12, color: NSColor.black.withAlphaComponent(0.3).cgColor)
+            ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 12, color: NSColor.black.withAlphaComponent(0.3).cgColor)
             NSColor.black.setFill()
             box.fill()
             ctx.restoreGState()
@@ -201,36 +215,33 @@ final class EditorCanvasView: NSView, NSTextFieldDelegate, NSMenuItemValidation 
             ctx.scaleBy(x: 1, y: -1)
             EditorDocument.drawGradient(EditorBackground.styles[background.style % EditorBackground.styles.count].colors, in: box, ctx: ctx)
             ctx.restoreGState()
+            // Same as the export: no checkerboard, the shadow is cast by the screenshot's own
+            // pixels, and transparent parts show the background.
+            ctx.saveGState()
             if background.shadow {
-                ctx.saveGState()
-                ctx.setShadow(offset: CGSize(width: 0, height: 10 * document.scale * t.zoom), blur: 34 * document.scale * t.zoom,
+                // Shadow offsets are in unflipped base space: negative = downwards.
+                ctx.setShadow(offset: CGSize(width: 0, height: -10 * document.scale * t.zoom), blur: 34 * document.scale * t.zoom,
                               color: NSColor.black.withAlphaComponent(0.38).cgColor)
-                ctx.addPath(imageShape)
-                ctx.setFillColor(NSColor.black.cgColor)
-                ctx.fillPath()
-                ctx.restoreGState()
             }
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.addPath(imageShape)
+            ctx.clip()
+            drawContent()
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
         } else {
             ctx.saveGState()
-            ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 12, color: NSColor.black.withAlphaComponent(0.35).cgColor)
+            ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 12, color: NSColor.black.withAlphaComponent(0.35).cgColor)
             NSColor.white.setFill()
             imageFrame.fill()
             ctx.restoreGState()
+            ctx.saveGState()
+            ctx.addPath(imageShape)
+            ctx.clip()
+            drawCheckerboard(in: imageFrame)
+            drawContent()
+            ctx.restoreGState()
         }
-
-        ctx.saveGState()
-        ctx.addPath(imageShape)
-        ctx.clip()
-        drawCheckerboard(in: imageFrame)
-        ctx.translateBy(x: t.origin.x, y: t.origin.y)
-        ctx.scaleBy(x: t.zoom, y: t.zoom)
-        ctx.translateBy(x: -region.minX, y: -region.minY)
-        ctx.interpolationQuality = t.zoom * document.scale > 2 ? .none : .high
-        AnnotationRenderer.drawImage(document.baseImage, in: document.imageRect, ctx: ctx)
-        var shown = document.annotations
-        if let draft { shown.append(draft) }
-        AnnotationRenderer.drawAll(shown, in: ctx, document: document, skipping: editingAnnotationID)
-        ctx.restoreGState()
 
         drawSelection()
         if document.tool == .crop { drawCrop(imageFrame: imageFrame) }
