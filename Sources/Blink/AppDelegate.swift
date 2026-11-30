@@ -31,17 +31,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HistoryStore.shared.refreshMissingFiles()
 
         CaptureEngine.shared.prewarm()
+        TextRecognizer.prewarm()
         if !Permissions.hasScreenRecording {
             // Shows the system prompt once and makes Blink appear in the Screen Recording list.
             Permissions.requestScreenRecording()
         }
         if Settings.showWindowOnLaunch {
-            MainWindowController.shared.show()
+            CaptureBarController.shared.show()
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { MainWindowController.shared.show() }
+        CaptureBarController.shared.show()
         return true
     }
 
@@ -95,15 +96,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case (_, .recording):
             button.image = tinted("timelapse", .systemRed)
             button.title = ""
-            statusItem.menu = statusMenu
+            useBarClick(button)
         case (.starting, _), (.finishing, _), (_, .processing):
             button.image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Working")
             button.title = ""
-            statusItem.menu = statusMenu
+            useBarClick(button)
         default:
             button.image = BlinkLogo.template()
             button.title = ""
+            useBarClick(button)
+        }
+    }
+
+    /// Left click opens the capture bar; right-click (or ⌃-click) shows the full menu.
+    private func useBarClick(_ button: NSStatusBarButton) {
+        statusItem.menu = nil
+        button.target = self
+        button.action = #selector(statusItemClicked)
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    }
+
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            CaptureBarController.shared.hide()
             statusItem.menu = statusMenu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            CaptureBarController.shared.toggle()
         }
     }
 
@@ -195,7 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
-        add(to: menu, "Open Blink…", "macwindow", #selector(openMainWindow), key: "o")
+        add(to: menu, "Show Capture Bar", "menubar.dock.rectangle", #selector(openMainWindow), key: "o")
         add(to: menu, "Open Screenshots Folder", "folder", #selector(openFolder))
         add(to: menu, "Settings…", "gearshape", #selector(openSettings), key: ",")
         menu.addItem(.separator())
@@ -241,9 +262,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func closePins() { PinManager.shared.closeAll() }
-    @objc func openMainWindow() { MainWindowController.shared.show() }
+    @objc func openMainWindow() { CaptureBarController.shared.show() }
     @objc private func openFolder() { NSWorkspace.shared.open(Settings.saveDirectory) }
-    @objc func openSettings() { MainWindowController.shared.showSettings() }
+    @objc func openSettings() { CaptureBarController.shared.showSettings() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     // MARK: - Main menu (visible while a Blink window is open; also enables ⌘C/⌘V/⌘Z in text fields)

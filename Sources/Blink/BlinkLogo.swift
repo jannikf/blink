@@ -16,6 +16,14 @@ enum BlinkLogo {
         return image
     }
 
+    /// The bare mark (corners, eye and wink) in one colour, without the tile.
+    static func mark(size: CGFloat, color: NSColor) -> NSImage {
+        NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            drawMark(in: rect, frame: color, eyes: color)
+            return true
+        }
+    }
+
     static func badge(size: CGFloat, inset: CGFloat = 0) -> NSImage {
         NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
             let tile = rect.insetBy(dx: rect.width * inset, dy: rect.height * inset)

@@ -20,7 +20,9 @@ enum Notifier {
     private static var toastWork: DispatchWorkItem?
     private static var alertVisible = false
 
-    static func showToast(_ text: String, symbol: String = "checkmark.circle.fill") {
+    /// - Parameter duration: seconds before it fades; `nil` keeps it until the next toast
+    ///   (or `hideToast()`), for work in progress.
+    static func showToast(_ text: String, symbol: String = "checkmark.circle.fill", duration: TimeInterval? = 1.8) {
         toastWork?.cancel()
         toastPanel?.orderOut(nil)
 
@@ -77,7 +79,14 @@ enum Notifier {
             }
         }
         toastWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+        if let duration { DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work) }
+    }
+
+    static func hideToast() {
+        toastWork?.cancel()
+        toastWork = nil
+        toastPanel?.orderOut(nil)
+        toastPanel = nil
     }
 
     /// Shows one alert at a time; further errors while one is visible are only logged.
@@ -139,19 +148,40 @@ enum Notifier {
 final class PreviewManager {
     static let shared = PreviewManager()
 
+    /// Newest first; the newest sits at the bottom of the stack and older ones move up.
     private var panels: [PreviewPanel] = []
-    private let maxVisible = 4
+    private let maxUnpinned = 4
+    private let spacing: CGFloat = 12
 
     func show(_ item: CaptureItem) {
         guard let thumb = HistoryStore.shared.thumbnail(for: item, maxPixel: 600) else { return }
         let panel = PreviewPanel(item: item, thumbnail: thumb, manager: self)
         panels.insert(panel, at: 0)
-        while panels.count > maxVisible { dismiss(panels.last!, animated: false) }
+        // Make room: drop the oldest unpinned previews first, pinned ones only if the stack
+        // would no longer fit on screen.
+        while panels.filter({ !$0.isPinned }).count > maxUnpinned,
+              let oldest = panels.last(where: { !$0.isPinned && $0 !== panel }) {
+            dismiss(oldest, animated: false, relayout: false)
+        }
+        let available = (NSScreen.withMouse?.visibleFrame.height ?? 800) - 36
+        while stackHeight > available,
+              let oldest = panels.last(where: { !$0.isPinned && $0 !== panel }) ?? panels.last(where: { $0 !== panel }) {
+            dismiss(oldest, animated: false, relayout: false)
+        }
         layout(animated: true, newPanel: panel)
         panel.scheduleDismiss(after: Settings.previewDuration)
     }
 
-    func dismiss(_ panel: PreviewPanel, animated: Bool = true) {
+    private var stackHeight: CGFloat {
+        panels.reduce(0) { $0 + $1.frame.height } + spacing * CGFloat(max(panels.count - 1, 0))
+    }
+
+    /// Before a new capture: clear the temporary previews but keep the pinned ones.
+    func dismissUnpinned() { panels.filter { !$0.isPinned }.forEach { dismiss($0, animated: false) } }
+
+    func pinChanged(_ panel: PreviewPanel) { layout(animated: true, newPanel: nil) }
+
+    func dismiss(_ panel: PreviewPanel, animated: Bool = true, relayout: Bool = true) {
         guard let index = panels.firstIndex(where: { $0 === panel }) else { return }
         panels.remove(at: index)
         panel.cancelDismiss()
@@ -166,7 +196,7 @@ final class PreviewManager {
         } else {
             panel.orderOut(nil)
         }
-        layout(animated: animated, newPanel: nil)
+        if relayout { layout(animated: animated, newPanel: nil) }
     }
 
     func dismissAll() { panels.forEach { dismiss($0, animated: false) } }
@@ -196,15 +226,21 @@ final class PreviewManager {
             } else {
                 panel.setFrame(target, display: true)
             }
-            y += size.height + 12
+            y += size.height + spacing
         }
     }
 }
 
 final class PreviewPanel: NSPanel {
     var item: CaptureItem { didSet { previewView.item = item } }
+    /// Pinned previews stay (dimmed) on the right until closed; hovering for 3 s pins.
+    private(set) var isPinned = false
+    static let hoverToPinDelay: TimeInterval = 3
+    static let pinnedOpacity: CGFloat = 0.55
     private weak var manager: PreviewManager?
     private var dismissWork: DispatchWorkItem?
+    private var pinWork: DispatchWorkItem?
+    private var hovering = false
     private let previewView: PreviewView
 
     @MainActor
@@ -233,9 +269,10 @@ final class PreviewPanel: NSPanel {
 
     @MainActor func scheduleDismiss(after seconds: Double) {
         cancelDismiss()
+        guard !isPinned else { return }
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, !self.isPinned else { return }
                 self.manager?.dismiss(self)
             }
         }
@@ -249,7 +286,53 @@ final class PreviewPanel: NSPanel {
     }
 
     @MainActor func hoverChanged(_ hovering: Bool) {
-        if hovering { cancelDismiss() } else { scheduleDismiss(after: 2.5) }
+        self.hovering = hovering
+        if hovering {
+            cancelDismiss()
+            fade(to: 1)
+            if !isPinned && item.kind == .image { startPinCountdown() }
+        } else {
+            cancelPinCountdown()
+            if isPinned { fade(to: Self.pinnedOpacity) } else { scheduleDismiss(after: 2.5) }
+        }
+    }
+
+    @MainActor private func startPinCountdown() {
+        cancelPinCountdown()
+        previewView.showPinProgress(duration: Self.hoverToPinDelay)
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.setPinned(true) }
+        }
+        pinWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverToPinDelay, execute: work)
+    }
+
+    @MainActor private func cancelPinCountdown() {
+        pinWork?.cancel()
+        pinWork = nil
+        previewView.hidePinProgress()
+    }
+
+    @MainActor func setPinned(_ pinned: Bool) {
+        guard pinned != isPinned else { return }
+        isPinned = pinned
+        cancelPinCountdown()
+        previewView.setPinned(pinned)
+        if pinned {
+            cancelDismiss()
+            if !hovering { fade(to: Self.pinnedOpacity) }
+        } else if !hovering {
+            fade(to: 1)
+            scheduleDismiss(after: 2.5)
+        }
+        manager?.pinChanged(self)
+    }
+
+    @MainActor private func fade(to alpha: CGFloat) {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.2
+            animator().alphaValue = alpha
+        }
     }
 
     @MainActor func perform(_ action: PreviewView.Action) {
@@ -271,8 +354,7 @@ final class PreviewPanel: NSPanel {
                 NSWorkspace.shared.open(item.fileURL)
             }
         case .pin:
-            manager.dismiss(self)
-            PinManager.shared.pin(item: item)
+            setPinned(!isPinned)
         case .reveal:
             NSWorkspace.shared.activateFileViewerSelecting([item.fileURL])
             manager.dismiss(self)
@@ -292,6 +374,9 @@ final class PreviewView: NSView, NSDraggingSource {
     private let imageLayer = CALayer()
     private let overlay = NSView()
     private var saveButton: NSButton!
+    private var pinButton: NSButton!
+    private let pinRing = PinProgressRing()
+    private let pinnedBadge = NSImageView()
     private var mouseDownPoint: NSPoint?
 
     init(item: CaptureItem, thumbnail: NSImage) {
@@ -316,18 +401,30 @@ final class PreviewView: NSView, NSDraggingSource {
         super.layout()
         imageLayer.frame = bounds
         overlay.frame = bounds
+        pinnedBadge.frame = NSRect(x: bounds.maxX - 30, y: bounds.maxY - 30, width: 22, height: 22)
+    }
+
+    /// A ring around the pin button that fills while the pointer rests on the preview.
+    func showPinProgress(duration: TimeInterval) { pinRing.start(duration: duration) }
+
+    func hidePinProgress() { pinRing.stop() }
+
+    func setPinned(_ pinned: Bool) {
+        pinButton.image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: pinned ? "Unpin" : "Pin")
+        pinButton.contentTintColor = pinned ? BlinkLogo.mint : .white
+        pinButton.toolTip = pinned ? "Unpin" : "Pin (or rest the pointer here for 3 seconds)"
+        pinnedBadge.isHidden = !pinned
+        layer?.borderColor = (pinned ? BlinkLogo.mint.withAlphaComponent(0.8) : NSColor.white.withAlphaComponent(0.25)).cgColor
+        layer?.borderWidth = pinned ? 2 : 1
     }
 
     private func makeButton(_ symbol: String, _ tip: String, _ action: Selector) -> NSButton {
-        let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip) ?? NSImage(),
-                              target: self, action: action)
+        let button = CircleIconButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip) ?? NSImage(),
+                                      target: self, action: action)
         button.isBordered = false
         button.contentTintColor = .white
         button.toolTip = tip
         button.symbolConfiguration = .init(pointSize: 13, weight: .semibold)
-        button.wantsLayer = true
-        button.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
-        button.layer?.cornerRadius = 13
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 26), button.heightAnchor.constraint(equalToConstant: 26)])
         return button
@@ -340,7 +437,13 @@ final class PreviewView: NSView, NSDraggingSource {
         addSubview(overlay)
 
         let close = makeButton("xmark", "Close", #selector(closeTapped))
-        let pin = makeButton("pin", "Pin to screen", #selector(pinTapped))
+        let pin = makeButton("pin", "Pin (or rest the pointer here for 3 seconds)", #selector(pinTapped))
+        pinButton = pin
+
+        pinnedBadge.image = NSImage(systemSymbolName: "pin.circle.fill", accessibilityDescription: "Pinned")
+        pinnedBadge.symbolConfiguration = .init(pointSize: 18, weight: .semibold).applying(.init(paletteColors: [BlinkLogo.aubergine, BlinkLogo.mint]))
+        pinnedBadge.isHidden = true
+        addSubview(pinnedBadge, positioned: .below, relativeTo: overlay)
         let copy = makeButton("doc.on.doc", "Copy", #selector(copyTapped))
         saveButton = makeButton("square.and.arrow.down", "Save to folder", #selector(saveTapped))
         let reveal = makeButton("folder", "Show in Finder", #selector(revealTapped))
@@ -361,6 +464,15 @@ final class PreviewView: NSView, NSDraggingSource {
         NSLayoutConstraint.activate([
             top.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 8),
             bottom.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -8),
+        ])
+        // The countdown ring sits on top of the pin button, centred on it by constraints.
+        pinRing.translatesAutoresizingMaskIntoConstraints = false
+        overlay.addSubview(pinRing)
+        NSLayoutConstraint.activate([
+            pinRing.centerXAnchor.constraint(equalTo: pin.centerXAnchor),
+            pinRing.centerYAnchor.constraint(equalTo: pin.centerYAnchor),
+            pinRing.widthAnchor.constraint(equalToConstant: 32),
+            pinRing.heightAnchor.constraint(equalToConstant: 32),
         ])
         if item.kind == .video { pin.isHidden = true }
         updateButtons()
@@ -503,20 +615,28 @@ final class PinWindow: NSPanel {
         if event.keyCode == 53 { closePin() } else { super.keyDown(with: event) }
     }
 
+    /// Zoom only on purpose: pinch, or ⌘-scroll. Plain scrolling over a pin does nothing, and
+    /// momentum after a flick is ignored, so a trackpad swipe can't send the window flying.
     override func scrollWheel(with event: NSEvent) {
-        zoom(by: 1 + event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.01 : 0.05))
+        guard event.modifierFlags.contains(.command), event.momentumPhase == [] else { return }
+        let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.005 : 0.05)
+        zoom(by: 1 + max(-0.1, min(0.1, delta)), around: NSEvent.mouseLocation)
     }
 
-    override func magnify(with event: NSEvent) { zoom(by: 1 + event.magnification) }
+    override func magnify(with event: NSEvent) {
+        zoom(by: 1 + max(-0.2, min(0.2, event.magnification)), around: NSEvent.mouseLocation)
+    }
 
-    private func zoom(by factor: CGFloat) {
-        var f = frame
-        let newWidth = min(max(f.width * factor, 40), 4000)
+    /// Resizes around `anchor` (screen coordinates), keeping the point under the pointer still.
+    private func zoom(by factor: CGFloat, around anchor: NSPoint) {
+        let f = frame
+        let maxWidth = min(4000, (screen?.visibleFrame.width ?? 4000) * 1.5)
+        let newWidth = min(max(f.width * factor, 60), maxWidth)
         let newHeight = newWidth * aspect
-        f.origin.x -= (newWidth - f.width) / 2
-        f.origin.y -= (newHeight - f.height) / 2
-        f.size = NSSize(width: newWidth, height: newHeight)
-        setFrame(f, display: true)
+        let ratio = newWidth / f.width
+        let ax = min(max(anchor.x, f.minX), f.maxX), ay = min(max(anchor.y, f.minY), f.maxY)
+        let newFrame = NSRect(x: ax - (ax - f.minX) * ratio, y: ay - (ay - f.minY) * ratio, width: newWidth, height: newHeight)
+        setFrame(newFrame, display: true)
     }
 
     @objc func closePin() {
@@ -579,7 +699,7 @@ private final class PinContentView: NSView {
             imageView.topAnchor.constraint(equalTo: topAnchor),
             imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        toolTip = "Drag to move · scroll to zoom · double-click or Esc to close · right-click for options"
+        toolTip = "Drag to move · pinch or ⌘-scroll to zoom · double-click or Esc to close · right-click for options"
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -593,4 +713,73 @@ private final class PinContentView: NSView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? { pinWindow?.contextMenu() }
+}
+
+/// A ring that fills clockwise from 12 o'clock over a given duration. Ignores clicks, so the
+/// button underneath keeps working.
+final class PinProgressRing: NSView {
+    private let track = CAShapeLayer()
+    private let ring = CAShapeLayer()
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
+        layer = CALayer()          // layer-hosting: we own the geometry
+        wantsLayer = true
+        for shape in [track, ring] {
+            shape.fillColor = nil
+            shape.lineWidth = 2.5
+            shape.lineCap = .round
+            layer?.addSublayer(shape)
+        }
+        track.strokeColor = NSColor.white.withAlphaComponent(0.25).cgColor
+        ring.strokeColor = BlinkLogo.mint.cgColor
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        let bounds = self.bounds
+        let path = CGMutablePath()
+        let radius = min(bounds.width, bounds.height) / 2 - 1.5
+        // Layer coordinates are y-up: start at the top and go clockwise.
+        path.addArc(center: CGPoint(x: bounds.midX, y: bounds.midY), radius: radius,
+                    startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi, clockwise: true)
+        for shape in [track, ring] {
+            shape.frame = bounds
+            shape.path = path
+        }
+    }
+
+    func start(duration: TimeInterval) {
+        isHidden = false
+        ring.removeAllAnimations()
+        let fill = CABasicAnimation(keyPath: "strokeEnd")
+        fill.fromValue = 0
+        fill.toValue = 1
+        fill.duration = duration
+        fill.timingFunction = CAMediaTimingFunction(name: .linear)
+        ring.strokeEnd = 1
+        ring.add(fill, forKey: "fill")
+    }
+
+    func stop() {
+        ring.removeAllAnimations()
+        isHidden = true
+    }
+}
+
+/// A borderless icon button on a dark circle. The circle is drawn here, centred in the bounds,
+/// rather than styled on the button's layer (whose geometry AppKit manages and may not match).
+final class CircleIconButton: NSButton {
+    override func draw(_ dirtyRect: NSRect) {
+        let d = min(bounds.width, bounds.height)
+        let circle = NSRect(x: bounds.midX - d / 2, y: bounds.midY - d / 2, width: d, height: d)
+        NSColor.black.withAlphaComponent(isHighlighted ? 0.75 : 0.55).setFill()
+        NSBezierPath(ovalIn: circle).fill()
+        super.draw(dirtyRect)
+    }
 }

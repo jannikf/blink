@@ -35,12 +35,13 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         self.editorDocument = document
         self.canvas = EditorCanvasView(document: document)
 
-        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.titlebarAppearsTransparent = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
         window.title = document.sourceItem?.fileURL.lastPathComponent ?? "Blink Editor"
-        window.minSize = NSSize(width: 760, height: 460)
+        window.minSize = NSSize(width: 880, height: 560)
         window.tabbingMode = .disallowed
         super.init(window: window)
         window.delegate = self
@@ -59,9 +60,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         let vf = (NSScreen.withMouse ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let imagePoints = NSSize(width: CGFloat(document.baseImage.width) / document.scale,
                                  height: CGFloat(document.baseImage.height) / document.scale)
-        let chrome = NSSize(width: 60, height: 150)
-        let size = NSSize(width: min(max(imagePoints.width + chrome.width, 760), vf.width * 0.85),
-                          height: min(max(imagePoints.height + chrome.height, 460), vf.height * 0.85))
+        let chrome = NSSize(width: EditorRootView.sidebarWidth + 80, height: 90)
+        let size = NSSize(width: min(max(imagePoints.width + chrome.width, 880), vf.width * 0.9),
+                          height: min(max(imagePoints.height + chrome.height, 600), vf.height * 0.9))
         window.setFrame(NSRect(x: vf.midX - size.width / 2, y: vf.midY - size.height / 2, width: size.width, height: size.height), display: false)
     }
 
@@ -215,157 +216,399 @@ struct EditorActions {
 // MARK: - SwiftUI chrome
 
 struct EditorRootView: View {
+    static let sidebarWidth: CGFloat = 264
+
     @ObservedObject var document: EditorDocument
     let canvas: EditorCanvasView
     let actions: EditorActions
 
-    private let palette: [NSColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .black, .white]
+    var body: some View {
+        HStack(spacing: 0) {
+            EditorSidebar(document: document, actions: actions)
+                .frame(width: Self.sidebarWidth)
+            Divider()
+            ZStack(alignment: .bottomTrailing) {
+                CanvasRepresentable(canvas: canvas)
+                ZoomControl(zoom: canvas.zoomState, canvas: canvas)
+                    .padding(14)
+            }
+            .ignoresSafeArea()
+        }
+        .tint(BlinkTheme.accent)
+        .background(BlinkTheme.surface)
+        .ignoresSafeArea()
+    }
+}
+
+private struct EditorSidebar: View {
+    @ObservedObject var document: EditorDocument
+    let actions: EditorActions
+
+    private let palette: [(NSColor, String)] = [
+        (.systemRed, "Red"), (.systemOrange, "Orange"), (.systemYellow, "Yellow"), (.systemGreen, "Green"),
+        (NSColor(hex: 0x2EC4B6), "Teal"), (.systemBlue, "Blue"), (.systemPurple, "Purple"), (.systemPink, "Pink"),
+        (.black, "Black"), (.white, "White"),
+    ]
+
+    /// The tool whose settings are shown: the selected annotation's kind, or the current tool.
+    private var styleTool: EditorTool {
+        guard let selected = document.selected else { return document.tool }
+        switch selected.kind {
+        case .arrow: return .arrow
+        case .line: return .line
+        case .rectangle: return .rectangle
+        case .ellipse: return .ellipse
+        case .pen: return .pen
+        case .highlighter: return .highlighter
+        case .text: return .text
+        case .counter: return .counter
+        case .blur: return .blur
+        case .pixelate: return .pixelate
+        case .redact: return .redact
+        case .spotlight: return .spotlight
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-            Divider()
-            CanvasRepresentable(canvas: canvas)
-            Divider()
-            bottomBar
-        }
-        .background(BlinkTheme.surface)
-        .tint(BlinkTheme.accent)
-    }
-
-    private var toolbar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                HStack(spacing: 2) {
-                    ForEach(EditorTool.allCases) { tool in
-                        let selected = document.tool == tool
-                        Button {
-                            document.tool = tool
-                        } label: {
-                            Image(systemName: tool.symbol)
-                                .font(.system(size: 13, weight: .medium))
-                                .frame(width: 32, height: 28)
-                                .foregroundStyle(selected ? BlinkTheme.accent : .primary)
-                                .background(selected ? BlinkTheme.highlight : .clear, in: RoundedRectangle(cornerRadius: 7))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(tool.title)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .help(tool.title)
-                    }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    header
+                    tools
+                    style
+                    if document.selected != nil { selectionActions }
+                    if document.tool == .crop || document.crop != nil { cropSection }
+                    backgroundSection
                 }
-                .padding(3)
-                .background(BlinkTheme.workspace, in: RoundedRectangle(cornerRadius: 10))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10).strokeBorder(BlinkTheme.border)
-                }
-
-                Spacer()
-                Button { document.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                    .accessibilityLabel("Undo").disabled(!document.canUndo).help("Undo (⌘Z)")
-                Button { document.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-                    .accessibilityLabel("Redo").disabled(!document.canRedo).help("Redo (⇧⌘Z)")
-                Button { document.deleteSelected() } label: { Image(systemName: "trash") }
-                    .accessibilityLabel("Delete Selection")
-                    .disabled(document.selectedID == nil).help("Delete selection (⌫)")
+                .padding(.horizontal, 16)
+                .padding(.top, 40)       // clear the window buttons
+                .padding(.bottom, 16)
             }
-            styleBar
+            Divider()
+            footer
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
     }
 
-    private var styleBar: some View {
+    // MARK: Sections
+
+    private var header: some View {
         HStack(spacing: 10) {
-            Text(document.tool.title)
-                .font(.callout.weight(.semibold))
-                .frame(minWidth: 78, alignment: .leading)
-            Divider().frame(height: 16)
-            HStack(spacing: 5) {
-                ForEach(palette, id: \.self) { color in
-                    let selected = document.color == color
+            BlinkBadge(size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Annotate").font(.system(size: 15, weight: .bold))
+                Text(document.sourceItem?.fileURL.lastPathComponent ?? "Untitled")
+                    .font(.system(size: 11))
+                    .foregroundStyle(BlinkTheme.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+            Button { document.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .buttonStyle(.borderless).disabled(!document.canUndo).help("Undo (⌘Z)")
+                .keyboardShortcut("z", modifiers: .command)
+            Button { document.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                .buttonStyle(.borderless).disabled(!document.canRedo).help("Redo (⇧⌘Z)")
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+    }
+
+    private var tools: some View {
+        SidebarSection("Tools") {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(EditorTool.allCases) { tool in
+                    let selected = document.tool == tool
                     Button {
-                        document.color = color
-                        document.applyStyleToSelection()
+                        document.tool = tool
                     } label: {
-                        Circle()
-                            .fill(Color(nsColor: color))
-                            .frame(width: 15, height: 15)
-                            .overlay { Circle().strokeBorder(Color.primary.opacity(0.18)) }
-                            .padding(3)
-                            .overlay {
-                                Circle().strokeBorder(selected ? BlinkTheme.accent : .clear, lineWidth: 1.5)
-                            }
+                        VStack(spacing: 4) {
+                            Image(systemName: tool.symbol)
+                                .font(.system(size: 16, weight: .medium))
+                                .frame(height: 20)
+                            Text(tool.name)
+                                .font(.system(size: 10, weight: .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .foregroundStyle(selected ? BlinkTheme.aubergine : Color.primary)
+                        .background(selected ? BlinkTheme.lavender : BlinkTheme.workspace.opacity(0.6),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(colorName(color))
+                    .help(tool.title)
+                    .accessibilityLabel(tool.name)
                     .accessibilityAddTraits(selected ? .isSelected : [])
-                    .help(colorName(color))
                 }
-                ColorPicker("Custom Color", selection: Binding(
-                    get: { Color(nsColor: document.color) },
-                    set: { document.color = NSColor($0); document.applyStyleToSelection() }
-                ))
+            }
+        }
+    }
+
+    @ViewBuilder private var style: some View {
+        let tool = styleTool
+        SidebarSection(document.selected != nil ? "Selected \(tool.name.lowercased())" : tool.name) {
+            VStack(alignment: .leading, spacing: 14) {
+                if let hint = tool.hint, document.selected == nil {
+                    Text(hint)
+                        .font(.system(size: 12))
+                        .foregroundStyle(BlinkTheme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if tool.usesColor { colorGrid }
+                if tool.usesStroke {
+                    LabeledSlider(title: tool == .highlighter ? "Width" : "Line width", value: binding(\.strokeWidth),
+                                  range: 1...20, step: 1, unit: "pt")
+                }
+                if tool.usesFill {
+                    Toggle("Filled", isOn: binding(\.filled))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                if tool.usesTextSize {
+                    LabeledSlider(title: tool == .counter ? "Size" : "Text size", value: binding(\.fontSize),
+                                  range: 10...72, step: 1, unit: "pt")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var colorGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(30), spacing: 8), count: 6), alignment: .leading, spacing: 8) {
+            ForEach(palette, id: \.1) { color, name in
+                let selected = document.color.usingColorSpace(.sRGB) == color.usingColorSpace(.sRGB)
+                Button {
+                    document.color = color
+                    document.applyStyleToSelection()
+                } label: {
+                    Circle()
+                        .fill(Color(nsColor: color))
+                        .overlay { Circle().strokeBorder(Color.primary.opacity(0.2)) }
+                        .padding(3)
+                        .overlay { Circle().strokeBorder(selected ? BlinkTheme.accent : .clear, lineWidth: 2) }
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .help(name)
+                .accessibilityLabel(name)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        ColorPicker("Custom color", selection: Binding(
+            get: { Color(nsColor: document.color) },
+            set: { document.color = NSColor($0); document.applyStyleToSelection() }
+        ))
+        .font(.system(size: 12))
+        .help("Pick any color")
+    }
+
+    private var selectionActions: some View {
+        SidebarSection("Arrange") {
+            HStack(spacing: 6) {
+                SidebarIconButton(symbol: "plus.square.on.square", title: "Duplicate") { document.duplicateSelected() }
+                    .keyboardShortcut("d", modifiers: .command)
+                SidebarIconButton(symbol: "square.3.layers.3d.top.filled", title: "To Front") { document.bringSelectedToFront() }
+                    .keyboardShortcut("]", modifiers: .command)
+                SidebarIconButton(symbol: "square.3.layers.3d.bottom.filled", title: "To Back") { document.sendSelectedToBack() }
+                    .keyboardShortcut("[", modifiers: .command)
+                SidebarIconButton(symbol: "trash", title: "Delete", role: .destructive) { document.deleteSelected() }
+            }
+        }
+    }
+
+    private var cropSection: some View {
+        SidebarSection("Crop") {
+            VStack(alignment: .leading, spacing: 10) {
+                Picker("Aspect ratio", selection: $document.cropAspect) {
+                    ForEach(CropAspect.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 30)
+                if document.crop != nil {
+                    Button("Reset Crop") { document.setCrop(nil) }
+                        .controlSize(.small)
+                }
             }
-            Divider().frame(height: 16)
-            Text("Size").font(.caption).foregroundStyle(.secondary)
-            Picker("Size", selection: Binding(get: { document.strokeWidth }, set: { document.strokeWidth = $0; document.applyStyleToSelection() })) {
-                Text("S").tag(CGFloat(2))
-                Text("M").tag(CGFloat(4))
-                Text("L").tag(CGFloat(7))
-                Text("XL").tag(CGFloat(11))
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 120)
-            .help("Line width / text size")
-            Spacer()
         }
     }
 
-    private func colorName(_ color: NSColor) -> String {
-        switch color {
-        case .systemRed: return "Red"
-        case .systemOrange: return "Orange"
-        case .systemYellow: return "Yellow"
-        case .systemGreen: return "Green"
-        case .systemBlue: return "Blue"
-        case .systemPurple: return "Purple"
-        case .black: return "Black"
-        case .white: return "White"
-        default: return "Annotation color"
+    private var backgroundSection: some View {
+        SidebarSection("Background") {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Add background", isOn: $document.background.enabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                if document.background.enabled {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
+                        ForEach(EditorBackground.styles.indices, id: \.self) { index in
+                            let style = EditorBackground.styles[index]
+                            let selected = document.background.style == index
+                            Button {
+                                document.background.style = index
+                            } label: {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(LinearGradient(colors: style.colors.map { Color(nsColor: $0) },
+                                                         startPoint: .bottomLeading, endPoint: .topTrailing))
+                                    .frame(height: 28)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(selected ? BlinkTheme.accent : Color.primary.opacity(0.15), lineWidth: selected ? 2 : 1)
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .help(style.name)
+                            .accessibilityLabel(style.name)
+                        }
+                    }
+                    LabeledSlider(title: "Padding", value: $document.background.padding, range: 0...160, step: 4, unit: "pt")
+                    LabeledSlider(title: "Corners", value: $document.background.cornerRadius, range: 0...40, step: 1, unit: "pt")
+                    Toggle("Shadow", isOn: $document.background.shadow)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+            }
         }
     }
 
-    private var bottomBar: some View {
-        HStack(spacing: 10) {
-            let rect = document.visibleRect
-            Text(verbatim: "\(Int(rect.width)) × \(Int(rect.height)) px")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-            if document.crop != nil {
-                Button("Reset Crop") { document.setCrop(nil) }.controlSize(.small)
+    private var footer: some View {
+        VStack(spacing: 10) {
+            HStack {
+                let size = document.outputSize
+                Text(verbatim: "\(Int(size.width)) × \(Int(size.height)) px")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(BlinkTheme.secondaryText)
+                Spacer()
+                ShareButton(action: actions.share)
+                    .frame(width: 30, height: 24)
+                    .help("Share")
+                Button { actions.pin() } label: { Image(systemName: "pin") }
+                    .help("Pin on top of other windows")
             }
-            Spacer()
-            ShareButton(action: actions.share)
-                .frame(width: 32, height: 24)
-                .help("Share")
-            Button { actions.pin() } label: { Label("Pin", systemImage: "pin") }.help("Float on top of other windows")
-            Button("Save As…") { actions.saveAs() }
-            Button { actions.copy() } label: { Label("Copy", systemImage: "doc.on.doc") }
-                .keyboardShortcut("c", modifiers: [.command, .shift])
-            Button("Save") { actions.save() }
-                .keyboardShortcut("s", modifiers: .command)
-            Button("Done") { actions.done() }
+            HStack(spacing: 8) {
+                Button { actions.copy() } label: { Label("Copy", systemImage: "doc.on.doc").frame(maxWidth: .infinity) }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .help("Copy to clipboard (⇧⌘C)")
+                Button { actions.save() } label: { Text("Save").frame(maxWidth: .infinity) }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .help("Save (⌘S)")
+                Button { actions.saveAs() } label: { Text("Save As…").frame(maxWidth: .infinity) }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+            Button { actions.done() } label: { Text("Done").fontWeight(.semibold).frame(maxWidth: .infinity) }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
                 .help("Save, copy to clipboard and close (⌘↩)")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(16)
+    }
+
+    private func binding<T>(_ keyPath: ReferenceWritableKeyPath<EditorDocument, T>) -> Binding<T> {
+        Binding(get: { document[keyPath: keyPath] },
+                set: { document[keyPath: keyPath] = $0; document.applyStyleToSelection() })
+    }
+}
+
+private struct SidebarSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.8)
+                .foregroundStyle(BlinkTheme.secondaryText)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct LabeledSlider: View {
+    let title: String
+    @Binding var value: CGFloat
+    let range: ClosedRange<CGFloat>
+    let step: CGFloat
+    let unit: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.system(size: 12))
+                Spacer()
+                Text("\(Int(value)) \(unit)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(BlinkTheme.secondaryText)
+            }
+            Slider(value: $value, in: range, step: step)
+                .controlSize(.small)
+                .labelsHidden()
+        }
+    }
+}
+
+private struct SidebarIconButton: View {
+    let symbol: String
+    let title: String
+    var role: ButtonRole? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.system(size: 14))
+                Text(title).font(.system(size: 9, weight: .medium)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .foregroundStyle(role == .destructive ? Color.red : Color.primary)
+            .background(BlinkTheme.workspace.opacity(0.6), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+    }
+}
+
+private struct ZoomControl: View {
+    @ObservedObject var zoom: CanvasZoomState
+    let canvas: EditorCanvasView
+
+    var body: some View {
+        HStack(spacing: 2) {
+            button("minus", "Zoom out (⌘−)") { canvas.zoomOut() }
+                .keyboardShortcut("-", modifiers: .command)
+            Button { canvas.zoomToActualSize() } label: {
+                Text("\(zoom.percent)%")
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .frame(minWidth: 48)
+            }
+            .buttonStyle(.plain)
+            .help("Actual size (⌘1)")
+            .keyboardShortcut("1", modifiers: .command)
+            button("plus", "Zoom in (⌘+)") { canvas.zoomIn() }
+                .keyboardShortcut("=", modifiers: .command)
+            Divider().frame(height: 16)
+            button("arrow.up.left.and.down.right.magnifyingglass", "Zoom to fit (⌘0)") { canvas.zoomToFit() }
+                .keyboardShortcut("0", modifiers: .command)
+                .opacity(zoom.isFit ? 0.4 : 1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: Capsule())
+        .overlay { Capsule().strokeBorder(Color.primary.opacity(0.1)) }
+    }
+
+    private func button(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).frame(width: 26, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 

@@ -115,12 +115,11 @@ final class CaptureEngine {
         return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
     }
 
-    /// All of Blink's own windows: the floating chrome plus any main, settings or editor window
-    /// that may still be fading out when a capture starts.
+    /// Blink's floating chrome (capture bar, previews, toasts, capture frames). Its regular windows,
+    /// like the editor, are captured like any other app's — you can screenshot the editor.
     private func excludedWindows(in content: SCShareableContent) -> [SCWindow] {
         let excluded = excludedWindowNumbers()
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        return content.windows.filter { excluded.contains($0.windowID) || $0.owningApplication?.processID == ownPID }
+        return content.windows.filter { excluded.contains($0.windowID) }
     }
 
     /// The first ScreenCaptureKit query after launch is noticeably slower; do it ahead of time.
@@ -209,7 +208,13 @@ final class CaptureEngine {
         if ownApps.isEmpty {
             return SCContentFilter(display: display, excludingWindows: excludedWindows(in: content))
         }
-        return SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+        // Exclude Blink as a whole (so toasts or previews appearing mid-recording stay out), but
+        // keep its regular windows that are open now, such as an editor being recorded.
+        let excluded = excludedWindowNumbers()
+        let keep = content.windows.filter {
+            $0.owningApplication?.processID == ownPID && $0.windowLayer == 0 && !excluded.contains($0.windowID)
+        }
+        return SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: keep)
     }
 }
 
@@ -225,11 +230,11 @@ enum WindowList {
     static func visibleWindows() -> [OnScreenWindow] {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] else { return [] }
-        let ownPID = ProcessInfo.processInfo.processIdentifier
+        // Normal-level windows only (Blink's own floating chrome sits above that level, so the
+        // editor can be picked but the capture bar and previews can't).
         return info.compactMap { dict in
             guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0,
                   let id = dict[kCGWindowNumber as String] as? CGWindowID,
-                  let pid = dict[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
                   let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: boundsDict),
                   bounds.width > 40, bounds.height > 40 else { return nil }

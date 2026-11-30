@@ -11,11 +11,15 @@ final class CaptureCoordinator: ObservableObject {
     private var areaSession: AreaSelectionSession?
     private var windowSession: WindowPickerSession?
     private var countdown: CountdownHUD?
-    private var hiddenWindows: [NSWindow] = []
 
     func perform(_ action: CaptureAction, delay: Int = 0) {
         if action == .recording, ScreenRecorder.shared.state == .recording {
             ScreenRecorder.shared.stop()   // the record shortcut toggles
+            return
+        }
+        if ScrollCaptureController.shared.isActive {
+            // The scrolling shortcut finishes a running scrolling capture; other captures wait.
+            if action == .scrolling { ScrollCaptureController.shared.finish(save: true) } else { NSSound.beep() }
             return
         }
         guard NSApp.modalWindow == nil else {
@@ -35,8 +39,7 @@ final class CaptureCoordinator: ObservableObject {
             return
         }
         isBusy = true
-        PreviewManager.shared.dismissAll()
-        hideOwnWindows()
+        PreviewManager.shared.dismissUnpinned()
 
         let run = { [weak self] in
             guard let self else { return }
@@ -46,6 +49,7 @@ final class CaptureCoordinator: ObservableObject {
             case .text: self.captureArea(forText: true)
             case .window: self.captureWindow()
             case .recording: self.selectRecordingArea()
+            case .scrolling: self.selectScrollingArea()
             }
         }
 
@@ -104,18 +108,24 @@ final class CaptureCoordinator: ObservableObject {
             return
         }
         if forText {
+            Notifier.showToast("Recognizing text…", symbol: "text.viewfinder", duration: nil)
             Task {
                 do {
+                    let start = Date()
                     let text = try await TextRecognizer.recognize(image)
+                    Logger.shared.log(String(format: "Text capture: %d characters from %d×%d px in %.2f s",
+                                             text.count, image.width, image.height, Date().timeIntervalSince(start)))
                     if text.isEmpty {
                         Notifier.showToast("No text found", symbol: "text.magnifyingglass")
                     } else {
                         OutputManager.shared.copyText(text)
                         OutputManager.shared.playSound(named: "Grab")
                         let preview = text.replacingOccurrences(of: "\n", with: " ")
-                        Notifier.showToast("Copied: \(preview.prefix(60))\(preview.count > 60 ? "…" : "")", symbol: "text.viewfinder")
+                        Notifier.showToast("Copied: \(preview.prefix(60))\(preview.count > 60 ? "…" : "")", symbol: "text.viewfinder", duration: 3)
                     }
                 } catch {
+                    Logger.shared.error("Text recognition failed: \(error)")
+                    Notifier.hideToast()
                     Notifier.showError("Text recognition failed: \(error.localizedDescription)")
                 }
                 finish()
@@ -176,6 +186,32 @@ final class CaptureCoordinator: ObservableObject {
         }
     }
 
+    private func selectScrollingArea() {
+        Task {
+            do {
+                let snapshots = try await CaptureEngine.shared.snapshot(screens: NSScreen.screens)
+                let session = AreaSelectionSession(
+                    snapshots: snapshots,
+                    hint: "Select the part of the window that scrolls  ·  Esc to cancel"
+                ) { [weak self] result in
+                    guard let self else { return }
+                    self.areaSession = nil
+                    guard case let .area(rect, snapshot) = result else {
+                        self.finish()
+                        return
+                    }
+                    self.isBusy = false
+                    Task { await ScrollCaptureController.shared.start(screen: snapshot.screen, rect: rect) }
+                }
+                areaSession = session
+                session.begin()
+            } catch {
+                report(error)
+                finish()
+            }
+        }
+    }
+
     // MARK: Helpers
 
     private func report(_ error: Error) {
@@ -188,26 +224,8 @@ final class CaptureCoordinator: ObservableObject {
 
     private func finish() {
         isBusy = false
-        restoreOwnWindows()
     }
 
-    /// Our own regular windows (main window, settings) shouldn't end up in the screenshot.
-    private func hideOwnWindows() {
-        hiddenWindows = NSApp.windows.filter {
-            $0.isVisible && !($0 is NSPanel) && $0.level == .normal && $0.styleMask.contains(.titled)
-        }
-        hiddenWindows.forEach { $0.orderOut(nil) }
-    }
-
-    private func restoreOwnWindows() {
-        let windows = hiddenWindows
-        hiddenWindows = []
-        guard !windows.isEmpty else { return }
-        // Don't cover a freshly opened editor.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            windows.forEach { $0.orderFront(nil) }
-        }
-    }
 }
 
 /// Big translucent 3-2-1 countdown in the middle of the screen. Esc cancels.

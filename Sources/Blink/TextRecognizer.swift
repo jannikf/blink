@@ -3,6 +3,35 @@ import Cocoa
 
 /// On-device OCR via Vision. Prefers Danish and English, plus other common European languages.
 enum TextRecognizer {
+    /// macOS prepares the text-recognition models the first time an app uses them: ~25 s for
+    /// the base model and another ~12 s for the language models, once per app build (cached
+    /// afterwards). Warm both up at launch with real Danish and English text — a blank image
+    /// only loads the base model, which left the first real text capture taking 13 s.
+    static func prewarm() {
+        Task.detached(priority: .utility) {
+            guard let image = sampleText() else { return }
+            let start = Date()
+            let text = (try? await recognize(image)) ?? ""
+            Logger.shared.log(String(format: "Text recognition ready (warm-up %.1f s, read \"%@\")",
+                                     Date().timeIntervalSince(start), String(text.prefix(30))))
+        }
+    }
+
+    private static func sampleText() -> CGImage? {
+        let width = 1100, height = 140
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let text = NSAttributedString(string: "Kære kollega — the quick brown fox, mødet er på torsdag kl. 14.30.",
+                                      attributes: [.font: NSFont.systemFont(ofSize: 30), .foregroundColor: NSColor.black])
+        let line = CTLineCreateWithAttributedString(text)
+        ctx.textPosition = CGPoint(x: 20, y: 55)
+        CTLineDraw(line, ctx)
+        return ctx.makeImage()
+    }
+
     static func recognize(_ image: CGImage) async throws -> String {
         // Synchronous request on a background task: there is exactly one exit path, so we can
         // never resume a continuation twice (a completion handler *and* a thrown error would crash).

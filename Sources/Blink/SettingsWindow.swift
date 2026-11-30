@@ -100,7 +100,7 @@ private struct GeneralSettings: View {
                         launchAtLogin = SMAppService.mainApp.status == .enabled
                     }
                 ))
-                Toggle("Show the Blink window when the app starts", isOn: $showWindowOnLaunch)
+                Toggle("Show the capture bar when Blink starts", isOn: $showWindowOnLaunch)
             }
         }
         .formStyle(.grouped)
@@ -176,6 +176,7 @@ private struct OutputSettings: View {
 private struct ShortcutSettings: View {
     @ObservedObject private var hotKeys = HotKeyManager.shared
     @State private var version = 0
+    @State private var macOSShortcutsOn = SystemScreenshotShortcuts.anyEnabled
 
     var body: some View {
         Form {
@@ -184,10 +185,14 @@ private struct ShortcutSettings: View {
                     HStack {
                         Label(action.title, systemImage: action.symbolName)
                         Spacer()
-                        if hotKeys.failedActions.contains(action) {
+                        if let name = hotKeys.systemConflicts[action] {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
-                                .help("Already used by macOS or another app — pick a different combination.")
+                                .help("macOS uses this for “\(name)”, so Blink doesn't. Pick another combination or turn off the macOS screenshot shortcuts below.")
+                        } else if hotKeys.failedActions.contains(action) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .help("Already used by another app — pick a different combination.")
                         }
                         ShortcutRecorderView(
                             action: action,
@@ -202,9 +207,33 @@ private struct ShortcutSettings: View {
                     }
                 }
             } footer: {
-                Text("Click a field and press the new combination. ⌫ removes a shortcut, Esc cancels. Note: ⌘⇧3/4/5 are used by macOS’s own screenshot tool unless you turn those off in System Settings → Keyboard → Keyboard Shortcuts → Screenshots.")
+                Text("Click a field and press the new combination. ⌫ removes a shortcut, Esc cancels.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            Section {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("macOS screenshot shortcuts")
+                        Text(macOSShortcutsOn
+                             ? "⇧⌘3, ⇧⌘4 and ⇧⌘5 open macOS's own screenshot tool. Blink never uses a combination macOS is using, so turn these off if you want them for Blink."
+                             : "Off — ⇧⌘3, ⇧⌘4 and ⇧⌘5 are free for Blink.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if macOSShortcutsOn {
+                        Button("Turn Off") {
+                            SystemScreenshotShortcuts.disableAll()
+                            macOSShortcutsOn = SystemScreenshotShortcuts.anyEnabled
+                            HotKeyManager.shared.registerAll()
+                        }
+                    } else {
+                        Button("Keyboard Settings…") { SystemScreenshotShortcuts.openKeyboardShortcutsSettings() }
+                    }
+                }
+            }
+
             Section {
                 Button("Reset to Defaults") {
                     ShortcutStore.shared.resetToDefaults()
@@ -213,6 +242,10 @@ private struct ShortcutSettings: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            macOSShortcutsOn = SystemScreenshotShortcuts.anyEnabled
+            HotKeyManager.shared.registerAll()
+        }
     }
 }
 
