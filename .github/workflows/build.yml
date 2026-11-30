@@ -1,0 +1,43 @@
+name: Build
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swiftc --version
+
+      - name: Build Blink.app
+        # No signing identity on the runner, so build.sh signs ad-hoc. That's fine for a build check.
+        run: ./build.sh
+
+      - name: Verify bundle
+        run: |
+          codesign --verify --strict Blink.app
+          plutil -lint Blink.app/Contents/Info.plist
+          test -x Blink.app/Contents/MacOS/Blink
+
+      - name: Package
+        run: ditto -c -k --keepParent Blink.app Blink.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Blink-${{ github.sha }}
+          path: Blink.zip
+          retention-days: 14
