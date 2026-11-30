@@ -46,8 +46,9 @@ rebuild. Captures then fail with "The user declined TCCs".
 `build.sh` therefore signs with a stable identity, in this order:
 
 1. `BLINK_SIGN_IDENTITY` (a name or SHA-1 hash from `security find-identity -v -p codesigning`)
-2. a certificate named `Blink Developer`
-3. the first `Apple Development` certificate in your keychain (installed by Xcode)
+2. a `Developer ID Application` certificate (the identity releases are signed with)
+3. a certificate named `Blink Developer`
+4. the first `Apple Development` certificate in your keychain (installed by Xcode)
 
 Without any of these it signs ad-hoc and warns you. To create a `Blink Developer` certificate:
 Keychain Access → Certificate Assistant → Create a Certificate…, Identity Type *Self Signed Root*,
@@ -55,6 +56,17 @@ Certificate Type **Code Signing**.
 
 If captures still fail, open System Settings → Privacy & Security → Screen & System Audio
 Recording, remove Blink with **–**, then add it again.
+
+## Releases
+
+Releases are built by GitHub Actions: **Actions → Release → Run workflow**, enter a version
+(e.g. `2.1.0`). The workflow builds Blink, signs it with the Developer ID certificate,
+notarizes it with Apple and publishes `Blink-<version>.dmg` and `.zip` as a GitHub Release
+tagged `v<version>`. The secrets it needs are listed at the top of
+`.github/workflows/release.yml`.
+
+To build a release locally instead: `scripts/release.sh 2.1.0` (output in `dist/`). See the
+comment at the top of the script for the notarization credentials.
 
 ## Troubleshooting
 
