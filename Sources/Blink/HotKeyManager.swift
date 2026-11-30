@@ -18,17 +18,6 @@ enum CaptureAction: String, CaseIterable, Identifiable {
         }
     }
 
-    var shortTitle: String {
-        switch self {
-        case .fullScreen: return "Full Screen"
-        case .area: return "Area"
-        case .window: return "Window"
-        case .scrolling: return "Scrolling"
-        case .text: return "Text"
-        case .recording: return "Record"
-        }
-    }
-
     var symbolName: String {
         switch self {
         case .fullScreen: return "display"

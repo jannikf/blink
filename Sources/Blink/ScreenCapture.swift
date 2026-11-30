@@ -69,11 +69,6 @@ extension NSScreen {
 }
 
 enum Geometry {
-    /// Cocoa global rect -> Quartz global rect (top-left origin).
-    static func quartzRect(fromCocoa rect: NSRect) -> CGRect {
-        CGRect(x: rect.minX, y: NSScreen.primaryHeight - rect.maxY, width: rect.width, height: rect.height)
-    }
-
     /// Quartz global rect -> Cocoa global rect.
     static func cocoaRect(fromQuartz rect: CGRect) -> NSRect {
         NSRect(x: rect.minX, y: NSScreen.primaryHeight - rect.maxY, width: rect.width, height: rect.height)

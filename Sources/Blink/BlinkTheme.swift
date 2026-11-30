@@ -10,7 +10,6 @@ enum BlinkTheme {
     static let highlight = adaptive(light: 0xEEE8FA, dark: 0x262030)
     static let border = adaptive(light: 0xE5E0EC, dark: 0x2D2738)
     /// Key-cap chips on dark cards.
-    static let keycap = adaptive(light: 0xF0EDF5, dark: 0x27222F)
     /// Record / stop accents.
     static let coral = adaptive(light: 0xE0553F, dark: 0xF2846F)
     static let secondaryText = adaptive(light: 0x6B6478, dark: 0x9E97AC)

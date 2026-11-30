@@ -199,12 +199,6 @@ final class PreviewManager {
         if relayout { layout(animated: animated, newPanel: nil) }
     }
 
-    func dismissAll() { panels.forEach { dismiss($0, animated: false) } }
-
-    func itemChanged(_ item: CaptureItem) {
-        panels.filter { $0.item.id == item.id }.forEach { $0.item = item }
-    }
-
     private func layout(animated: Bool, newPanel: PreviewPanel?) {
         guard let screen = NSScreen.withMouse else { return }
         let vf = screen.visibleFrame

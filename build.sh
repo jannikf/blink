@@ -57,8 +57,6 @@ if [ -n "${BLINK_VERSION:-}" ]; then
                             -c "Set :CFBundleVersion $BLINK_VERSION" "$APP/Contents/Info.plist"
 fi
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
-# Keep the stand-alone binary in the project root for backwards compatibility.
-cp "$BUILD_DIR/Blink" Blink
 
 IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
 IDENTITY="${BLINK_SIGN_IDENTITY:-}"
