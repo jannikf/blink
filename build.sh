@@ -48,6 +48,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BUILD_DIR/Blink" "$APP/Contents/MacOS/Blink"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+if [ "${BLINK_RELEASE:-}" != "1" ]; then
+    # Local builds aren't replaced by the published release automatically (see Updater.swift).
+    /usr/libexec/PlistBuddy -c "Add :BlinkDevelopmentBuild bool true" "$APP/Contents/Info.plist"
+fi
 if [ -n "${BLINK_VERSION:-}" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $BLINK_VERSION" \
                             -c "Set :CFBundleVersion $BLINK_VERSION" "$APP/Contents/Info.plist"

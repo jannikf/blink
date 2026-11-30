@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         CaptureEngine.shared.prewarm()
         TextRecognizer.prewarm()
+        Updater.shared.start()
         if !Permissions.hasScreenRecording {
             // Shows the system prompt once and makes Blink appear in the Screen Recording list.
             Permissions.requestScreenRecording()
@@ -219,6 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(to: menu, "Show Capture Bar", "menubar.dock.rectangle", #selector(openMainWindow), key: "o")
         add(to: menu, "Open Screenshots Folder", "folder", #selector(openFolder))
         add(to: menu, "Settings…", "gearshape", #selector(openSettings), key: ",")
+        add(to: menu, "Check for Updates…", "arrow.triangle.2.circlepath", #selector(checkForUpdates))
         menu.addItem(.separator())
         add(to: menu, "Quit Blink", "power", #selector(quit), key: "q")
     }
@@ -265,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func openMainWindow() { CaptureBarController.shared.show() }
     @objc private func openFolder() { NSWorkspace.shared.open(Settings.saveDirectory) }
     @objc func openSettings() { CaptureBarController.shared.showSettings() }
+    @objc private func checkForUpdates() { Updater.shared.check(userInitiated: true) }
     @objc private func quit() { NSApp.terminate(nil) }
 
     // MARK: - Main menu (visible while a Blink window is open; also enables ⌘C/⌘V/⌘Z in text fields)

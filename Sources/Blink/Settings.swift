@@ -39,10 +39,18 @@ enum SettingsKey {
     static let recordMicrophone = "recordMicrophone"
     static let showWindowOnLaunch = "showWindowOnLaunch"
     static let historyLimit = "historyLimit"
+    static let automaticallyCheckForUpdates = "automaticallyCheckForUpdates"
+    static let lastUpdateCheck = "lastUpdateCheck"
+    static let skippedUpdateVersion = "skippedUpdateVersion"
+    /// Hidden, for testing the updater end to end: check at launch and install without asking.
+    static let updaterInstallWithoutPrompt = "updaterInstallWithoutPrompt"
 }
 
 enum Settings {
     private static var defaults: UserDefaults { .standard }
+
+    static var automaticallyCheckForUpdates: Bool { defaults.bool(forKey: SettingsKey.automaticallyCheckForUpdates) }
+    static var updaterInstallWithoutPrompt: Bool { defaults.bool(forKey: SettingsKey.updaterInstallWithoutPrompt) }
 
     static func registerDefaults() {
         defaults.register(defaults: [
@@ -64,6 +72,7 @@ enum Settings {
             SettingsKey.recordMicrophone: false,
             SettingsKey.showWindowOnLaunch: true,
             SettingsKey.historyLimit: 60,
+            SettingsKey.automaticallyCheckForUpdates: true,
         ])
         migrateLegacySaveLocation()
     }

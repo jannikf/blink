@@ -64,6 +64,7 @@ private struct GeneralSettings: View {
     @AppStorage(SettingsKey.includeCursor) private var includeCursor = false
     @AppStorage(SettingsKey.windowShadow) private var windowShadow = true
     @AppStorage(SettingsKey.showMagnifier) private var showMagnifier = true
+    @AppStorage(SettingsKey.automaticallyCheckForUpdates) private var autoUpdate = true
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -101,6 +102,7 @@ private struct GeneralSettings: View {
                     }
                 ))
                 Toggle("Show the capture bar when Blink starts", isOn: $showWindowOnLaunch)
+                Toggle("Automatically check for updates", isOn: $autoUpdate)
             }
         }
         .formStyle(.grouped)
@@ -294,6 +296,8 @@ private struct AboutSettings: View {
                         Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")")
                             .foregroundStyle(.secondary)
                     }
+                    Spacer()
+                    Button("Check for Updates…") { Updater.shared.check(userInitiated: true) }
                 }
             }
             Section("Permissions") {
