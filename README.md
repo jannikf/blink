@@ -1,47 +1,104 @@
-# Blink
+<p align="center">
+  <img src="Resources/BlinkLogo.png" width="96" alt="Blink logo">
+</p>
 
-A macOS screenshot tool: area, window and full-screen captures, an annotation editor,
-text recognition (OCR), screen recording, time-lapse and a capture history. Blink lives
-in the menu bar and also has a regular window, which you open from the menu bar icon or the Dock.
+<h1 align="center">Blink</h1>
 
-## Features
+<p align="center">
+  <b>Screenshots, annotations and screen recordings for macOS — one keystroke away.</b><br>
+  Native, fast, private. No account, no cloud, no tracking.
+</p>
 
-| | |
-|---|---|
-| **Capture area** (⇧⌘2) | The screen freezes and you drag a rectangle. A magnifier and a size label help with precision. Hold **Shift** for a square, hold **Space** to move the selection, **Esc** cancels. Works on every connected display. |
-| **Capture window** (⇧⌘3) | Hover to highlight a window, then click it. The window is captured on its own (overlapping windows are ignored), with or without its shadow. |
-| **Capture full screen** (⇧⌘1) | Captures the display the pointer is on. |
-| **Capture text / OCR** (⇧⌘7) | Select an area and the recognised text is copied to the clipboard (Danish, English and more). |
-| **Record screen** (⇧⌘8) | Drag an area, or click to record the whole display. Stop it with the red menu bar button or by pressing the shortcut again. Saves an HEVC `.mp4`, with optional click highlights, system audio and microphone. |
-| **Time-lapse** | Takes a frame every 1 s to 1 min and assembles them into a video. |
-| **Self-timer** | 3, 5 or 10 second countdown, from the Blink window or the menu bar. |
-| **Floating preview** | A thumbnail appears after each capture. Drag it straight into Slack, Mail and so on, or use its buttons to copy, save, show in Finder, annotate or pin. |
-| **Annotation editor** | Arrow, line, rectangle, ellipse, pen, highlighter, text, numbered steps, pixelate, redact and crop. Includes colours, sizes, undo/redo, select & move, keyboard shortcuts for every tool (V A L R O P H T N X B C), Copy / Save / Save As / Share / Pin, and **Done** (⌘↩), which saves, copies and closes. |
-| **Pin to screen** | Keeps a screenshot floating above all windows. Scroll to zoom, right-click for opacity, double-click or Esc to close. |
-| **History** | Your recent captures in the Blink window. Double-click to annotate, drag out to share, right-click for more. |
-| **Output options** | PNG, JPEG or HEIC; save folder; filename prefix; copy to clipboard; save to disk on/off; sound. Images are saved with correct Retina DPI, so they display at their real size. |
-| **Shortcuts** | Every shortcut can be changed (Settings → Shortcuts). Blink warns you if a combination is already taken by macOS or another app. |
+<p align="center">
+  <a href="https://github.com/jannikf/blink/releases/latest"><img src="https://img.shields.io/github/v/release/jannikf/blink?label=download&color=8b6cf6" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-15%2B-555" alt="macOS 15+">
+  <img src="https://img.shields.io/badge/notarized-Developer%20ID-2ea44f" alt="Signed and notarized">
+</p>
 
-All shortcuts can be changed. macOS's own screenshot tool uses ⇧⌘3/4/5. If you want Blink to
-take over those keys, turn them off under System Settings → Keyboard → Keyboard Shortcuts → Screenshots first.
+<p align="center">
+  <img src="docs/images/hero.jpg" alt="The Blink capture bar floating over the desktop">
+</p>
 
-## Requirements
+## Why Blink
 
-- macOS 15 or later
-- Swift 6 toolchain (Xcode or Command Line Tools)
+- **Everything in one bar.** Click the menu bar icon and a glassy capture bar slides up: area, window, full screen, scrolling, text, recording and time-lapse, side by side.
+- **Instant.** The screen freezes the moment you press a shortcut, so you capture exactly what you saw — menus, hovers and tooltips included.
+- **Annotate in seconds.** Arrows, steps, highlights, blur and a pretty background, then ⌘↩ to copy and save in one go.
+- **Long pages, too.** Scrolling capture stitches a whole web page or chat as you scroll.
+- **Stays out of your way.** Lives in the menu bar, updates itself, and keeps everything on your Mac.
 
-## Building
+## Install
+
+1. Download **Blink-x.y.z.dmg** from the [latest release](https://github.com/jannikf/blink/releases/latest).
+2. Open it and drag **Blink** to **Applications**.
+3. Open Blink and allow **Screen Recording** when macOS asks (System Settings → Privacy & Security).
+
+Blink is signed with a Developer ID and notarized by Apple, so it opens without warnings. New versions install themselves — or choose **Check for Updates…** in the menu bar menu.
+
+## Capture anything
+
+| | Shortcut | |
+|---|---|---|
+| **Area** | ⇧⌘2 | Drag a rectangle on the frozen screen. A magnifier and size label help you hit the pixel. **Shift** for a square, **Space** to move, **Esc** to cancel. |
+| **Window** | ⌥⇧⌘3 | Hover to highlight a window and click. Captured on its own, with or without its shadow. |
+| **Full screen** | ⇧⌘1 | The display under the pointer. |
+| **Scrolling** | ⇧⌘9 | Select the scrolling part of a window and scroll — Blink stitches the new rows with a live preview, and handles sticky headers and scrolling back up. |
+| **Text (OCR)** | ⇧⌘7 | Select an area and the text lands on your clipboard. Danish, English and more, entirely on-device. |
+| **Record** | ⇧⌘8 | Record an area or the whole display as HEVC `.mp4`, with click highlights, system audio and microphone. |
+| **Time-lapse** | | One frame every 1 s to 10 min, assembled into a video. |
+| **Self-timer** | | 3, 5 or 10 second countdown for menus that close when you press a key. |
+
+Every shortcut can be changed in Settings → Shortcuts. Blink notices when macOS's own screenshot shortcuts clash and can turn them off for you.
+
+## Annotate
+
+<p align="center">
+  <img src="docs/images/editor.png" alt="The Blink editor with arrows, numbered steps, a highlight and blur">
+</p>
+
+Crop, arrow, line, rectangle, ellipse, pen, highlighter, text, numbered steps, blur, pixelate, redact and spotlight — each with a single-key shortcut. Select, move and resize anything, change its colour later, duplicate it, and undo everything.
+
+Turn on **Background** for a gradient frame, rounded corners and a soft shadow, ready for Slack, docs or a tweet:
+
+<p align="center">
+  <img src="docs/images/editor-export.png" width="640" alt="An exported screenshot with a gradient background">
+</p>
+
+## After the capture
+
+- **Floating preview** — drag it straight into Slack or Mail, or copy, save, annotate or pin it. Hover for 3 seconds and it stays.
+- **Pin to screen** — keep a screenshot floating above all windows while you work. Pinch or ⌘-scroll to zoom.
+- **Recents** — every capture, one click away in the capture bar.
+
+<p align="center">
+  <img src="docs/images/recents.jpg" alt="The Recents panel in the capture bar">
+</p>
+
+## Make it yours
+
+PNG, JPEG or HEIC; save folder and file names; clipboard, sound and preview behaviour; recording options — all in the capture bar's Settings panel.
+
+<p align="center">
+  <img src="docs/images/settings.jpg" alt="Blink settings in the capture bar">
+</p>
+
+---
+
+## Building from source
+
+Requires macOS 15 or later and a Swift 6 toolchain (Xcode or the Command Line Tools).
 
 ```bash
 ./build.sh            # builds Blink.app in the project folder
 ./build.sh install    # builds, copies to /Applications and restarts Blink
 ```
 
+Local builds are marked as development builds, so the updater never replaces them on its own.
+
 ### Keeping the Screen Recording permission across rebuilds
 
-macOS ties the Screen Recording permission to the app's code signature. An ad-hoc signed
-build gets a new signature every time, so macOS quietly withdraws the permission after each
-rebuild. Captures then fail with "The user declined TCCs".
+macOS ties the Screen Recording permission to the app's code signature. An ad-hoc signed build
+gets a new signature every time, so macOS quietly withdraws the permission after each rebuild.
 
 `build.sh` therefore signs with a stable identity, in this order:
 
@@ -57,49 +114,48 @@ Certificate Type **Code Signing**.
 If captures still fail, open System Settings → Privacy & Security → Screen & System Audio
 Recording, remove Blink with **–**, then add it again.
 
-## Releases
+### Releases
 
-Releases are built by GitHub Actions: **Actions → Release → Run workflow**, enter a version
-(e.g. `2.1.0`). The workflow builds Blink, signs it with the Developer ID certificate,
-notarizes it with Apple and publishes `Blink-<version>.dmg` and `.zip` as a GitHub Release
-tagged `v<version>`. The secrets it needs are listed at the top of
+**Actions → Release → Run workflow**, enter a version (e.g. `2.2.0`). The workflow builds Blink,
+signs it with the Developer ID certificate, notarizes it with Apple and publishes
+`Blink-<version>.dmg` and `.zip` as a GitHub Release tagged `v<version>`. Installed copies pick
+it up through the built-in updater. The secrets it needs are listed at the top of
 `.github/workflows/release.yml`.
 
-To build a release locally instead: `scripts/release.sh 2.1.0` (output in `dist/`). See the
-comment at the top of the script for the notarization credentials.
+To build a release locally instead: `scripts/release.sh 2.2.0` (output in `dist/`).
 
-## Troubleshooting
+### Troubleshooting
 
 - **Log:** `~/Library/Logs/Blink/blink.log` (Settings → About → Open Log File)
-- **Crash reports:** `~/Library/Logs/DiagnosticReports/Blink-*.ips`. Blink no longer intercepts
-  crash signals, so macOS writes a full report with a stack trace whenever it crashes.
-- Only run one copy of Blink at a time. Two copies fight over the same global shortcuts.
+- **Crash reports:** `~/Library/Logs/DiagnosticReports/Blink-*.ips`
+- Only run one copy of Blink at a time — two copies fight over the same shortcuts.
 
-## Project structure
+### Project structure
 
 ```
 Sources/Blink/
-├── main.swift               Entry point
-├── AppDelegate.swift        Menu bar item, main menu, app lifecycle
-├── CaptureCoordinator.swift Single entry point for every capture; countdown HUD
-├── ScreenCapture.swift      ScreenCaptureKit wrapper, permissions, multi-display geometry
-├── SelectionWindow.swift    Overlay panels + area selection (frozen screen, magnifier)
-├── WindowPicker.swift       Window hover/click selection
-├── Output.swift             Encoding, saving, clipboard, sounds, capture history
-├── Preview.swift            Floating thumbnails, toasts, pinned screenshots
-├── EditorModel.swift        Annotation model, undo, renderer, export
-├── EditorCanvas.swift       Interactive editor canvas
-├── EditorWindow.swift       Editor window and toolbar (SwiftUI)
-├── MainWindow.swift         Blink window: capture buttons and history (SwiftUI)
-├── SettingsWindow.swift     Settings (SwiftUI)
-├── HotKeyManager.swift      Global shortcuts (Carbon), shortcut model & storage
-├── ShortcutRecorder.swift   Shortcut recording control
-├── ScreenRecorder.swift     Video recording (SCRecordingOutput)
-├── TimeLapseManager.swift   Time-lapse (AVAssetWriter)
-├── TextRecognizer.swift     OCR (Vision)
-├── Settings.swift           Preferences
-└── Logger.swift             File logging
-scripts/make-icon.swift      Regenerates the Dock icon and logo PNG from BlinkLogo.swift
+├── main.swift, AppDelegate.swift   Entry point, menu bar item, app lifecycle
+├── CaptureBar.swift                The floating capture bar, Recents and Settings panels
+├── CaptureCoordinator.swift        Single entry point for every capture; countdown
+├── ScreenCapture.swift             ScreenCaptureKit wrapper, permissions, multi-display geometry
+├── SelectionWindow.swift           Area selection on the frozen screen, magnifier
+├── WindowPicker.swift              Window hover/click selection
+├── ScrollCapture.swift             Scrolling capture: frame stream, HUD, live preview
+├── ScrollStitcher.swift            Overlap matching and stitching of scrolled frames
+├── TextRecognizer.swift            OCR (Vision)
+├── ScreenRecorder.swift            Video recording
+├── TimeLapseManager.swift          Time-lapse
+├── Output.swift                    Encoding, saving, clipboard, capture history
+├── Preview.swift                   Floating previews, toasts, pinned screenshots
+├── EditorModel.swift               Annotation model, undo, rendering, export
+├── EditorCanvas.swift              Interactive editor canvas
+├── EditorWindow.swift              Editor window and sidebar
+├── SettingsWindow.swift            Settings panels
+├── HotKeyManager.swift             Global shortcuts and macOS conflict detection
+├── Updater.swift                   Self-updater (GitHub Releases, signature-checked)
+└── …                               Theme, logo, settings storage, logging
+scripts/release.sh                  Signed + notarized release build
+scripts/make-icon.swift             Regenerates the app icon from BlinkLogo.swift
 ```
 
-To regenerate the artwork, run `mkdir -p .build && swiftc Sources/Blink/BlinkLogo.swift scripts/make-icon.swift -o .build/make-icon && .build/make-icon`.
+To regenerate the artwork: `mkdir -p .build && swiftc Sources/Blink/BlinkLogo.swift scripts/make-icon.swift -o .build/make-icon && .build/make-icon`.
