@@ -2,44 +2,54 @@ import Cocoa
 import ServiceManagement
 import SwiftUI
 
-@MainActor
-final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    static let shared = SettingsWindowController()
+/// The settings sections, shown as a page inside the main window.
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case general, output, shortcuts, recording, about
+    var id: String { rawValue }
 
-    private init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 480),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Blink Settings"
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsView())
-        window.tabbingMode = .disallowed
-        super.init(window: window)
-        window.delegate = self
-        window.center()
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .output: return "Output"
+        case .shortcuts: return "Shortcuts"
+        case .recording: return "Recording"
+        case .about: return "About"
+        }
     }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func show() {
-        AppActivation.windowWillShow()
-        showWindow(nil)
-        window?.makeKeyAndOrderFront(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) { AppActivation.windowDidClose() }
 }
 
 struct SettingsView: View {
+    @Binding var tab: SettingsTab
+
     var body: some View {
-        TabView {
-            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
-            OutputSettings().tabItem { Label("Output", systemImage: "square.and.arrow.down") }
-            ShortcutSettings().tabItem { Label("Shortcuts", systemImage: "keyboard") }
-            RecordingSettings().tabItem { Label("Recording", systemImage: "record.circle") }
-            AboutSettings().tabItem { Label("About", systemImage: "info.circle") }
+        VStack(spacing: 0) {
+            Picker("Section", selection: $tab) {
+                ForEach(SettingsTab.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .padding(.top, 18)
+            .padding(.bottom, 6)
+
+            ZStack {
+                Group {
+                    switch tab {
+                    case .general: GeneralSettings()
+                    case .output: OutputSettings()
+                    case .shortcuts: ShortcutSettings()
+                    case .recording: RecordingSettings()
+                    case .about: AboutSettings()
+                    }
+                }
+                .id(tab)
+                .transition(.opacity)
+            }
+            .animation(.easeInOut(duration: 0.18), value: tab)
+            .scrollContentBackground(.hidden)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .padding(20)
-        .frame(width: 560, height: 480)
     }
 }
 
@@ -245,7 +255,7 @@ private struct AboutSettings: View {
         Form {
             Section {
                 HStack(spacing: 14) {
-                    Image(systemName: "camera.viewfinder").font(.system(size: 40)).foregroundStyle(Color.accentColor)
+                    BlinkBadge(size: 46)
                     VStack(alignment: .leading) {
                         Text("Blink").font(.title2.bold())
                         Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")")

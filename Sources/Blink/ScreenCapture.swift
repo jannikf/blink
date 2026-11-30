@@ -115,16 +115,30 @@ final class CaptureEngine {
         return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
     }
 
+    /// All of Blink's own windows: the floating chrome plus any main, settings or editor window
+    /// that may still be fading out when a capture starts.
     private func excludedWindows(in content: SCShareableContent) -> [SCWindow] {
         let excluded = excludedWindowNumbers()
-        return content.windows.filter { excluded.contains($0.windowID) }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        return content.windows.filter { excluded.contains($0.windowID) || $0.owningApplication?.processID == ownPID }
+    }
+
+    /// The first ScreenCaptureKit query after launch is noticeably slower; do it ahead of time.
+    func prewarm() {
+        guard Permissions.hasScreenRecording else { return }
+        Task { _ = try? await content() }
     }
 
     func snapshot(screens: [NSScreen]) async throws -> [DisplaySnapshot] {
         let content = try await content()
-        var result: [DisplaySnapshot] = []
+        // Capture all displays at the same time rather than one after another.
+        var tasks: [(NSScreen, Task<CGImage?, Error>)] = []
         for screen in screens {
-            guard let image = try await captureDisplayImage(of: screen, content: content, cursor: false) else { continue }
+            tasks.append((screen, Task { try await self.captureDisplayImage(of: screen, content: content, cursor: false) }))
+        }
+        var result: [DisplaySnapshot] = []
+        for (screen, task) in tasks {
+            guard let image = try await task.value else { continue }
             result.append(DisplaySnapshot(screen: screen, frame: screen.frame, image: image))
         }
         if result.isEmpty { throw CaptureError.displayNotFound }

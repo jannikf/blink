@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupMainMenu()
         HistoryStore.shared.refreshMissingFiles()
 
+        CaptureEngine.shared.prewarm()
         if !Permissions.hasScreenRecording {
             // Shows the system prompt once and makes Blink appear in the Screen Recording list.
             Permissions.requestScreenRecording()
@@ -100,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.title = ""
             statusItem.menu = statusMenu
         default:
-            button.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Blink")
+            button.image = BlinkLogo.template()
             button.title = ""
             statusItem.menu = statusMenu
         }
@@ -242,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func closePins() { PinManager.shared.closeAll() }
     @objc func openMainWindow() { MainWindowController.shared.show() }
     @objc private func openFolder() { NSWorkspace.shared.open(Settings.saveDirectory) }
-    @objc func openSettings() { SettingsWindowController.shared.show() }
+    @objc func openSettings() { MainWindowController.shared.showSettings() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     // MARK: - Main menu (visible while a Blink window is open; also enables ⌘C/⌘V/⌘Z in text fields)

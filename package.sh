@@ -29,6 +29,7 @@ echo "Creating app bundle..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
+cp Resources/AppIcon.icns "$APP_BUNDLE/Contents/Resources/"
 
 # Move executable
 mv "$APP_NAME" "$APP_BUNDLE/Contents/MacOS/"
@@ -53,6 +54,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
     <string>APPL</string>
     <key>CFBundleExecutable</key>
     <string>$APP_NAME</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

@@ -111,7 +111,7 @@ final class HistoryStore: ObservableObject {
 }
 
 enum ImageIOHelpers {
-    static func encode(_ image: CGImage, format: ImageFormat, scale: CGFloat) -> Data? {
+    static func encode(_ image: CGImage, format: ImageFormat, scale: CGFloat, quality: Double? = nil) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, format.utType.identifier as CFString, 1, nil) else { return nil }
         var props: [CFString: Any] = [
@@ -119,7 +119,7 @@ enum ImageIOHelpers {
             kCGImagePropertyDPIWidth: 72 * scale,
             kCGImagePropertyDPIHeight: 72 * scale,
         ]
-        if format != .png { props[kCGImageDestinationLossyCompressionQuality] = Settings.jpegQuality }
+        if format != .png { props[kCGImageDestinationLossyCompressionQuality] = quality ?? Settings.jpegQuality }
         CGImageDestinationAddImage(dest, image, props as CFDictionary)
         return CGImageDestinationFinalize(dest) ? data as Data : nil
     }
@@ -165,38 +165,72 @@ enum ImageIOHelpers {
 final class OutputManager {
     static let shared = OutputManager()
 
-    @discardableResult
-    func deliver(image: CGImage, scale: CGFloat) -> CaptureItem? {
-        let format = Settings.imageFormat
-        guard let data = ImageIOHelpers.encode(image, format: format, scale: scale) else {
-            Notifier.showError("Could not encode the image.")
-            return nil
-        }
-        let url = Settings.uniqueOutputURL(fileExtension: format.fileExtension)
-        do {
-            try data.write(to: url, options: .atomic)
-        } catch {
-            Logger.shared.error("Saving to \(url.path) failed: \(error)")
-            Notifier.showError("Could not save the screenshot: \(error.localizedDescription)")
-            return nil
-        }
-        Logger.shared.log("Saved \(image.width)×\(image.height) capture to \(url.path)")
+    /// File names handed out but not written yet (saving happens in the background).
+    private var reservedURLs: Set<URL> = []
 
-        if Settings.copyToClipboard {
-            copyImage(image, scale: scale)
-        }
+    /// Plays the shutter at once, then encodes and writes off the main thread so the UI never waits
+    /// for PNG compression or a slow (e.g. cloud-synced) save folder.
+    func deliver(image: CGImage, scale: CGFloat) {
+        let format = Settings.imageFormat
+        let quality = Settings.jpegQuality
+        let copy = Settings.copyToClipboard
+        let url = reserveOutputURL(fileExtension: format.fileExtension)
         playShutter()
 
-        let item = CaptureItem(id: UUID(), fileURL: url, date: Date(), kind: .image,
-                               pixelWidth: image.width, pixelHeight: image.height, scale: Double(scale))
-        HistoryStore.shared.add(item)
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<Data?, Error> in
+                guard let data = ImageIOHelpers.encode(image, format: format, scale: scale, quality: quality) else {
+                    return .failure(CocoaError(.fileWriteUnknown))
+                }
+                // The clipboard always gets PNG; reuse the file's bytes when they already are PNG.
+                let png = copy ? (format == .png ? data : ImageIOHelpers.pngData(image, scale: scale)) : nil
+                do {
+                    try data.write(to: url, options: .atomic)
+                    return .success(png)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            self.reservedURLs.remove(url)
 
-        if Settings.openEditorAfterCapture {
-            EditorWindowController.open(item: item)
-        } else if Settings.showPreview {
-            PreviewManager.shared.show(item)
+            let png: Data?
+            switch result {
+            case .failure(let error):
+                Logger.shared.error("Saving to \(url.path) failed: \(error)")
+                Notifier.showError("Could not save the screenshot: \(error.localizedDescription)")
+                return
+            case .success(let data):
+                png = data
+            }
+            Logger.shared.log("Saved \(image.width)×\(image.height) capture to \(url.path)")
+
+            if let png { self.writeToPasteboard(png: png, image: image, scale: scale) }
+
+            let item = CaptureItem(id: UUID(), fileURL: url, date: Date(), kind: .image,
+                                   pixelWidth: image.width, pixelHeight: image.height, scale: Double(scale))
+            HistoryStore.shared.add(item)
+
+            if Settings.openEditorAfterCapture {
+                EditorWindowController.open(item: item)
+            } else if Settings.showPreview {
+                PreviewManager.shared.show(item)
+            }
         }
-        return item
+    }
+
+    private func reserveOutputURL(fileExtension ext: String) -> URL {
+        var url = Settings.uniqueOutputURL(fileExtension: ext)
+        if reservedURLs.contains(url) {
+            let base = url.deletingPathExtension().lastPathComponent
+            let dir = url.deletingLastPathComponent()
+            var n = 2
+            repeat {
+                url = dir.appendingPathComponent("\(base) (\(n)).\(ext)")
+                n += 1
+            } while reservedURLs.contains(url) || FileManager.default.fileExists(atPath: url.path)
+        }
+        reservedURLs.insert(url)
+        return url
     }
 
     func deliverVideo(at url: URL) {
@@ -222,6 +256,10 @@ final class OutputManager {
 
     func copyImage(_ image: CGImage, scale: CGFloat) {
         guard let png = ImageIOHelpers.pngData(image, scale: scale) else { return }
+        writeToPasteboard(png: png, image: image, scale: scale)
+    }
+
+    private func writeToPasteboard(png: Data, image: CGImage, scale: CGFloat) {
         let pb = NSPasteboard.general
         pb.clearContents()
         let item = NSPasteboardItem()

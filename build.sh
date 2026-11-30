@@ -53,7 +53,7 @@ if [ -z "$IDENTITY" ] && grep -q '"Blink Developer"' <<<"$IDENTITIES"; then
 fi
 if [ -z "$IDENTITY" ]; then
     # Use the hash: several certificates can share the same "Apple Development: …" name.
-    IDENTITY="$(grep '"Apple Development:' <<<"$IDENTITIES" | head -1 | awk '{print $2}')"
+    IDENTITY="$(grep '"Apple Development:' <<<"$IDENTITIES" | head -1 | awk '{print $2}' || true)"
 fi
 if [ -n "$IDENTITY" ]; then
     codesign --force --deep --options runtime --entitlements entitlements.plist --sign "$IDENTITY" "$APP"

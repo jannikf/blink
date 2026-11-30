@@ -57,9 +57,9 @@ final class CaptureCoordinator: ObservableObject {
             countdown = hud
             hud.start()
         } else {
-            // Give the window server a moment to remove our own windows from screen.
-            let wait = hiddenWindows.isEmpty ? 0.0 : 0.25
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { run() }
+            // No need to wait for our hidden windows to leave the screen: every capture filter
+            // excludes all of Blink's own windows anyway.
+            run()
         }
     }
 

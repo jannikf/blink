@@ -87,5 +87,7 @@ Sources/Blink/
 ├── TextRecognizer.swift     OCR (Vision)
 ├── Settings.swift           Preferences
 └── Logger.swift             File logging
-scripts/make-icon.swift      Regenerates Resources/AppIcon.icns
+scripts/make-icon.swift      Regenerates the Dock icon and logo PNG from BlinkLogo.swift
 ```
+
+To regenerate the artwork, run `mkdir -p .build && swiftc Sources/Blink/BlinkLogo.swift scripts/make-icon.swift -o .build/make-icon && .build/make-icon`.

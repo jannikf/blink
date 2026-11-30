@@ -35,7 +35,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         self.editorDocument = document
         self.canvas = EditorCanvasView(document: document)
 
-        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = false
@@ -229,47 +229,89 @@ struct EditorRootView: View {
             Divider()
             bottomBar
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(BlinkTheme.surface)
+        .tint(BlinkTheme.accent)
     }
 
     private var toolbar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 2) {
-                ForEach(EditorTool.allCases) { tool in
-                    Button {
-                        document.tool = tool
-                    } label: {
-                        Image(systemName: tool.symbol)
-                            .frame(width: 28, height: 26)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(document.tool == tool ? Color.accentColor.opacity(0.25) : .clear))
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                HStack(spacing: 2) {
+                    ForEach(EditorTool.allCases) { tool in
+                        let selected = document.tool == tool
+                        Button {
+                            document.tool = tool
+                        } label: {
+                            Image(systemName: tool.symbol)
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: 32, height: 28)
+                                .foregroundStyle(selected ? BlinkTheme.accent : .primary)
+                                .background(selected ? BlinkTheme.highlight : .clear, in: RoundedRectangle(cornerRadius: 7))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tool.title)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .help(tool.title)
                     }
-                    .buttonStyle(.plain)
-                    .help(tool.title)
                 }
+                .padding(3)
+                .background(BlinkTheme.workspace, in: RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10).strokeBorder(BlinkTheme.border)
+                }
+
+                Spacer()
+                Button { document.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .accessibilityLabel("Undo").disabled(!document.canUndo).help("Undo (⌘Z)")
+                Button { document.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                    .accessibilityLabel("Redo").disabled(!document.canRedo).help("Redo (⇧⌘Z)")
+                Button { document.deleteSelected() } label: { Image(systemName: "trash") }
+                    .accessibilityLabel("Delete Selection")
+                    .disabled(document.selectedID == nil).help("Delete selection (⌫)")
             }
-            Divider().frame(height: 22)
-            HStack(spacing: 4) {
+            styleBar
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+
+    private var styleBar: some View {
+        HStack(spacing: 10) {
+            Text(document.tool.title)
+                .font(.callout.weight(.semibold))
+                .frame(minWidth: 78, alignment: .leading)
+            Divider().frame(height: 16)
+            HStack(spacing: 5) {
                 ForEach(palette, id: \.self) { color in
+                    let selected = document.color == color
                     Button {
                         document.color = color
                         document.applyStyleToSelection()
                     } label: {
                         Circle()
                             .fill(Color(nsColor: color))
-                            .overlay(Circle().stroke(Color.primary.opacity(document.color == color ? 0.9 : 0.25),
-                                                     lineWidth: document.color == color ? 2 : 1))
-                            .frame(width: 18, height: 18)
+                            .frame(width: 15, height: 15)
+                            .overlay { Circle().strokeBorder(Color.primary.opacity(0.18)) }
+                            .padding(3)
+                            .overlay {
+                                Circle().strokeBorder(selected ? BlinkTheme.accent : .clear, lineWidth: 1.5)
+                            }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(colorName(color))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .help(colorName(color))
                 }
-                ColorPicker("", selection: Binding(
+                ColorPicker("Custom Color", selection: Binding(
                     get: { Color(nsColor: document.color) },
                     set: { document.color = NSColor($0); document.applyStyleToSelection() }
                 ))
                 .labelsHidden()
                 .frame(width: 30)
             }
-            Divider().frame(height: 22)
+            Divider().frame(height: 16)
+            Text("Size").font(.caption).foregroundStyle(.secondary)
             Picker("Size", selection: Binding(get: { document.strokeWidth }, set: { document.strokeWidth = $0; document.applyStyleToSelection() })) {
                 Text("S").tag(CGFloat(2))
                 Text("M").tag(CGFloat(4))
@@ -278,26 +320,31 @@ struct EditorRootView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 150)
+            .frame(width: 120)
             .help("Line width / text size")
             Spacer()
-            Button { document.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                .disabled(!document.canUndo).help("Undo (⌘Z)")
-            Button { document.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-                .disabled(!document.canRedo).help("Redo (⇧⌘Z)")
-            if document.selectedID != nil {
-                Button { document.deleteSelected() } label: { Image(systemName: "trash") }.help("Delete selection (⌫)")
-            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+    }
+
+    private func colorName(_ color: NSColor) -> String {
+        switch color {
+        case .systemRed: return "Red"
+        case .systemOrange: return "Orange"
+        case .systemYellow: return "Yellow"
+        case .systemGreen: return "Green"
+        case .systemBlue: return "Blue"
+        case .systemPurple: return "Purple"
+        case .black: return "Black"
+        case .white: return "White"
+        default: return "Annotation color"
+        }
     }
 
     private var bottomBar: some View {
         HStack(spacing: 10) {
             let rect = document.visibleRect
             Text(verbatim: "\(Int(rect.width)) × \(Int(rect.height)) px")
-                .font(.system(size: 11).monospacedDigit())
+                .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
             if document.crop != nil {
                 Button("Reset Crop") { document.setCrop(nil) }.controlSize(.small)
@@ -317,8 +364,8 @@ struct EditorRootView: View {
                 .buttonStyle(.borderedProminent)
                 .help("Save, copy to clipboard and close (⌘↩)")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
     }
 }
 
