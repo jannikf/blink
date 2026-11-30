@@ -9,22 +9,28 @@
     <key>CFBundleDisplayName</key>
     <string>Blink</string>
     <key>CFBundleVersion</key>
-    <string>1.0</string>
+    <string>2.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>2.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>
     <string>Blink</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>15.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Blink needs screen recording permission to capture screenshots.</string>
-    <key>NSAppleEventsUsageDescription</key>
-    <string>Blink needs accessibility permission for global keyboard shortcuts.</string>
+    <string>Blink needs screen recording permission to capture screenshots and recordings.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Blink records your microphone during screen recordings when you enable it in Settings.</string>
 </dict>
 </plist>

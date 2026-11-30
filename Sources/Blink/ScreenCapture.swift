@@ -1,257 +1,210 @@
 import Cocoa
-import ImageIO
 import ScreenCaptureKit
-import UniformTypeIdentifiers
-import UserNotifications
 
-class ScreenCapture {
+enum CaptureError: LocalizedError {
+    case permissionDenied
+    case displayNotFound
+    case windowNotFound
+    case cropFailed
 
-    init() {
-        requestNotificationPermission()
-    }
-
-    private func requestNotificationPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-    }
-
-    func captureFullScreen() {
-        Task {
-            do {
-                let content = try await SCShareableContent.current
-                guard let display = content.displays.first else {
-                    showError("No display found")
-                    return
-                }
-
-                let filter = SCContentFilter(display: display, excludingWindows: [])
-                let config = SCStreamConfiguration()
-                config.width = display.width * 2
-                config.height = display.height * 2
-                config.showsCursor = false
-
-                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                await MainActor.run {
-                    saveAndCopy(image)
-                }
-            } catch {
-                await MainActor.run {
-                    showError("Capture failed: \(error.localizedDescription)")
-                }
-            }
+    var errorDescription: String? {
+        switch self {
+        case .permissionDenied: return "Blink does not have Screen Recording permission."
+        case .displayNotFound: return "The display could not be found."
+        case .windowNotFound: return "The window is no longer available."
+        case .cropFailed: return "The selected area could not be cropped."
         }
     }
+}
 
-    func captureArea(_ rect: CGRect) {
-        Task {
-            do {
-                let content = try await SCShareableContent.current
-                guard let display = content.displays.first else {
-                    showError("No display found")
-                    return
-                }
+enum Permissions {
+    static var hasScreenRecording: Bool { CGPreflightScreenCaptureAccess() }
 
-                let filter = SCContentFilter(display: display, excludingWindows: [])
-                let config = SCStreamConfiguration()
-                config.sourceRect = rect
-                config.width = Int(rect.width) * 2
-                config.height = Int(rect.height) * 2
-                config.showsCursor = false
+    /// Shows the system prompt the first time; afterwards it returns false silently.
+    @discardableResult
+    static func requestScreenRecording() -> Bool { CGRequestScreenCaptureAccess() }
 
-                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                await MainActor.run {
-                    saveAndCopy(image)
-                }
-            } catch {
-                await MainActor.run {
-                    showError("Capture failed: \(error.localizedDescription)")
-                }
-            }
-        }
+    static func openScreenRecordingSettings() {
+        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+        NSWorkspace.shared.open(url)
+    }
+}
+
+// MARK: - Geometry helpers
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     }
 
-    func captureWindow(_ windowInfo: [String: Any]) {
-        guard let windowID = windowInfo[kCGWindowNumber as String] as? CGWindowID else {
-            showError("Invalid window")
-            return
-        }
-
-        Task {
-            do {
-                let content = try await SCShareableContent.current
-
-                guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
-                    await MainActor.run {
-                        showError("Window not found")
-                    }
-                    return
-                }
-
-                let filter = SCContentFilter(desktopIndependentWindow: window)
-                let config = SCStreamConfiguration()
-                config.width = Int(window.frame.width) * 2
-                config.height = Int(window.frame.height) * 2
-                config.showsCursor = false
-                config.captureResolution = .best
-
-                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                await MainActor.run {
-                    saveAndCopy(image)
-                }
-            } catch {
-                await MainActor.run {
-                    showError("Capture failed: \(error.localizedDescription)")
-                }
-            }
-        }
+    /// Height of the primary display — the reference for flipping between Cocoa (bottom-left)
+    /// and Quartz/ScreenCaptureKit (top-left) global coordinates. NOT the union of all screens.
+    static var primaryHeight: CGFloat {
+        NSScreen.screens.first?.frame.maxY ?? 0
     }
 
-    func pngData(from cgImage: CGImage) -> Data? {
-        return compressedPNG(from: cgImage)
+    static var withMouse: NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+    }
+}
+
+enum Geometry {
+    /// Cocoa global rect -> Quartz global rect (top-left origin).
+    static func quartzRect(fromCocoa rect: NSRect) -> CGRect {
+        CGRect(x: rect.minX, y: NSScreen.primaryHeight - rect.maxY, width: rect.width, height: rect.height)
     }
 
-    private func compressedPNG(from cgImage: CGImage) -> Data? {
-        let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+    /// Quartz global rect -> Cocoa global rect.
+    static func cocoaRect(fromQuartz rect: CGRect) -> NSRect {
+        NSRect(x: rect.minX, y: NSScreen.primaryHeight - rect.maxY, width: rect.width, height: rect.height)
+    }
+}
+
+/// A frozen image of one display, used for area selection.
+struct DisplaySnapshot {
+    let screen: NSScreen
+    let frame: NSRect   // Cocoa global coordinates
+    let image: CGImage
+
+    var scale: CGFloat { CGFloat(image.width) / max(frame.width, 1) }
+
+    /// Crops a rect given in Cocoa global coordinates.
+    func crop(globalRect: NSRect) -> CGImage? {
+        let local = globalRect.intersection(frame)
+        guard !local.isEmpty else { return nil }
+        let pixelRect = CGRect(
+            x: (local.minX - frame.minX) * scale,
+            y: (frame.maxY - local.maxY) * scale,
+            width: local.width * scale,
+            height: local.height * scale
+        ).integral
+        return image.cropping(to: pixelRect)
+    }
+}
+
+/// Thin wrapper around ScreenCaptureKit.
+@MainActor
+final class CaptureEngine {
+    static let shared = CaptureEngine()
+
+    /// Windows of our own that must never appear in a capture (floating previews, recording frame…).
+    var excludedWindowNumbers: () -> Set<CGWindowID> = { [] }
+
+    private func content() async throws -> SCShareableContent {
+        guard Permissions.hasScreenRecording else { throw CaptureError.permissionDenied }
+        return try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    }
+
+    private func excludedWindows(in content: SCShareableContent) -> [SCWindow] {
+        let excluded = excludedWindowNumbers()
+        return content.windows.filter { excluded.contains($0.windowID) }
+    }
+
+    func snapshot(screens: [NSScreen]) async throws -> [DisplaySnapshot] {
+        let content = try await content()
+        var result: [DisplaySnapshot] = []
+        for screen in screens {
+            guard let image = try await captureDisplayImage(of: screen, content: content, cursor: false) else { continue }
+            result.append(DisplaySnapshot(screen: screen, frame: screen.frame, image: image))
+        }
+        if result.isEmpty { throw CaptureError.displayNotFound }
+        return result
+    }
+
+    func captureScreen(_ screen: NSScreen) async throws -> CGImage {
+        let content = try await content()
+        guard let image = try await captureDisplayImage(of: screen, content: content, cursor: Settings.includeCursor) else {
+            throw CaptureError.displayNotFound
+        }
+        return image
+    }
+
+    private func captureDisplayImage(of screen: NSScreen, content: SCShareableContent, cursor: Bool) async throws -> CGImage? {
+        guard let displayID = screen.displayID,
+              let display = content.displays.first(where: { $0.displayID == displayID }) else {
+            Logger.shared.error("No SCDisplay for screen \(screen.localizedName)")
             return nil
         }
-        let options: [CFString: Any] = [
-            kCGImagePropertyPNGCompressionFilter: 5  // Paeth filter — best compression for photos
-        ]
-        CGImageDestinationAddImage(dest, cgImage, [kCGImagePropertyPNGDictionary: options] as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        return data as Data
-    }
-
-    enum ScrollCaptureError: Error {
-        case windowNotFound
-    }
-
-    func captureWindowCGImage(windowID: CGWindowID) async throws -> CGImage {
-        let content = try await SCShareableContent.current
-
-        guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
-            throw ScrollCaptureError.windowNotFound
-        }
-
-        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let filter = SCContentFilter(display: display, excludingWindows: excludedWindows(in: content))
         let config = SCStreamConfiguration()
-        config.width = Int(window.frame.width) * 2
-        config.height = Int(window.frame.height) * 2
-        config.showsCursor = false
+        let scale = screen.backingScaleFactor
+        config.width = Int((screen.frame.width * scale).rounded())
+        config.height = Int((screen.frame.height * scale).rounded())
         config.captureResolution = .best
-
+        config.showsCursor = cursor
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
 
-    func captureFullScreenFrame() async -> Data? {
-        do {
-            let content = try await SCShareableContent.current
-            guard let display = content.displays.first else { return nil }
-
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            let config = SCStreamConfiguration()
-            config.width = display.width
-            config.height = display.height
-            config.showsCursor = false
-
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            return pngData(from: image)
-        } catch {
-            return nil
+    /// Captures a single window with its own content only (other windows on top are ignored).
+    func captureWindow(id: CGWindowID) async throws -> (image: CGImage, scale: CGFloat) {
+        let content = try await content()
+        guard let window = content.windows.first(where: { $0.windowID == id }) else {
+            throw CaptureError.windowNotFound
         }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let config = SCStreamConfiguration()
+        let scale = CGFloat(filter.pointPixelScale)
+        config.width = max(1, Int((filter.contentRect.width * scale).rounded()))
+        config.height = max(1, Int((filter.contentRect.height * scale).rounded()))
+        config.captureResolution = .best
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = !Settings.windowShadow
+        config.shouldBeOpaque = false
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        return (image, max(1, scale))
     }
 
-    func captureFullScreenCGImage() async -> CGImage? {
-        do {
-            let content = try await SCShareableContent.current
-            guard let display = content.displays.first else { return nil }
-
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            let config = SCStreamConfiguration()
-            config.width = display.width
-            config.height = display.height
-            config.showsCursor = false
-
-            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        } catch {
-            return nil
+    /// For video recording: the SCDisplay behind an NSScreen.
+    func display(for screen: NSScreen) async throws -> (SCDisplay, [SCWindow]) {
+        let content = try await content()
+        guard let id = screen.displayID, let display = content.displays.first(where: { $0.displayID == id }) else {
+            throw CaptureError.displayNotFound
         }
+        return (display, excludedWindows(in: content))
     }
 
-    private func saveAndCopy(_ cgImage: CGImage) {
-        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-
-        // Copy to clipboard
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.writeObjects([nsImage])
-
-        // Get save location
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd-HH-mm-ss"
-        let timestamp = dateFormatter.string(from: Date())
-        let filename = "Screenshot-\(timestamp).png"
-
-        let saveDirectory = getSaveDirectory()
-        let fileURL = saveDirectory.appendingPathComponent(filename)
-
-        guard let pngData = compressedPNG(from: cgImage) else {
-            showError("Failed to convert image")
-            return
+    /// Filter for recordings: excludes Blink as a whole, so toasts or previews that appear
+    /// *during* the recording are kept out too (a window list would be fixed at start).
+    func recordingFilter(for screen: NSScreen) async throws -> SCContentFilter {
+        let content = try await content()
+        guard let id = screen.displayID, let display = content.displays.first(where: { $0.displayID == id }) else {
+            throw CaptureError.displayNotFound
         }
-
-        do {
-            // Start accessing security-scoped resource if needed
-            let didStartAccess = saveDirectory.startAccessingSecurityScopedResource()
-            defer {
-                if didStartAccess {
-                    saveDirectory.stopAccessingSecurityScopedResource()
-                }
-            }
-
-            try pngData.write(to: fileURL)
-            showNotification(filename, at: saveDirectory.lastPathComponent)
-        } catch {
-            showError("Failed to save: \(error.localizedDescription)")
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let ownApps = content.applications.filter { $0.processID == ownPID }
+        if ownApps.isEmpty {
+            return SCContentFilter(display: display, excludingWindows: excludedWindows(in: content))
         }
+        return SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
     }
+}
 
-    func getSaveDirectory() -> URL {
-        // Check for custom save location
-        if let bookmark = UserDefaults.standard.data(forKey: "saveLocationBookmark") {
-            var isStale = false
-            if let url = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale) {
-                if isStale {
-                    // Try to update the bookmark
-                    if let newBookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
-                        UserDefaults.standard.set(newBookmark, forKey: "saveLocationBookmark")
-                    }
-                }
-                return url
-            }
-        }
+/// Visible, normal app windows in front-to-back order, in Cocoa global coordinates.
+struct OnScreenWindow {
+    let id: CGWindowID
+    let frame: NSRect
+    let title: String
+    let ownerName: String
+}
 
-        // Default to Desktop
-        return FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first!
-    }
-
-    private func showNotification(_ filename: String, at folder: String) {
-        let content = UNMutableNotificationContent()
-        content.title = "Screenshot Saved"
-        content.body = "\(filename) → \(folder)"
-        content.sound = .default
-
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
-    }
-
-    private func showError(_ message: String) {
-        DispatchQueue.main.async {
-            let alert = NSAlert()
-            alert.messageText = "Screenshot Error"
-            alert.informativeText = message
-            alert.alertStyle = .warning
-            alert.runModal()
+enum WindowList {
+    static func visibleWindows() -> [OnScreenWindow] {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return [] }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        return info.compactMap { dict in
+            guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0,
+                  let id = dict[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = dict[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
+                  let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.width > 40, bounds.height > 40 else { return nil }
+            let alpha = dict[kCGWindowAlpha as String] as? Double ?? 1
+            guard alpha > 0.01 else { return nil }
+            let owner = dict[kCGWindowOwnerName as String] as? String ?? ""
+            let title = dict[kCGWindowName as String] as? String ?? ""
+            return OnScreenWindow(id: id, frame: Geometry.cocoaRect(fromQuartz: bounds), title: title, ownerName: owner)
         }
     }
 }

@@ -1,188 +1,145 @@
 import Cocoa
-import ScreenCaptureKit
 
-class WindowPicker: NSWindow {
-    private var windowList: [SCWindow] = []
-    private var completion: ([String: Any]?) -> Void
-    private var overlayView: WindowPickerOverlayView!
+/// Hover to highlight a window, click to capture it. One overlay per display; the session
+/// owns its panels for its whole lifetime (the old picker was a local variable that could be
+/// deallocated while still on screen).
+@MainActor
+final class WindowPickerSession {
+    private var completion: ((OnScreenWindow?) -> Void)?
+    private var panels: [OverlayPanel] = []
+    private var views: [WindowPickerView] = []
+    private let windows: [OnScreenWindow]
+    private(set) var hovered: OnScreenWindow?
 
-    init(completion: @escaping ([String: Any]?) -> Void) {
+    init(completion: @escaping (OnScreenWindow?) -> Void) {
         self.completion = completion
-
-        let screenFrame = NSScreen.screens.reduce(NSRect.zero) { result, screen in
-            result.union(screen.frame)
-        }
-
-        super.init(
-            contentRect: screenFrame,
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
-
-        self.isOpaque = false
-        self.backgroundColor = NSColor.clear
-        self.level = .screenSaver
-        self.ignoresMouseEvents = false
-        self.acceptsMouseMovedEvents = true
-        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-
-        overlayView = WindowPickerOverlayView(frame: screenFrame)
-        self.contentView = overlayView
+        self.windows = WindowList.visibleWindows()
     }
 
-    func beginSelection() {
-        Task {
-            await refreshWindowList()
-            await MainActor.run {
-                self.makeKeyAndOrderFront(nil)
-                NSCursor.crosshair.push()
+    func begin() {
+        let mouseScreen = NSScreen.withMouse
+        for screen in NSScreen.screens {
+            let panel = OverlayPanel(screen: screen)
+            let view = WindowPickerView(screenFrame: screen.frame, session: self)
+            view.frame = NSRect(origin: .zero, size: screen.frame.size)
+            panel.contentView = view
+            panel.onKeyDown = { [weak self] event in
+                guard event.keyCode == 53 else { return false }
+                self?.finish(nil)
+                return true
             }
+            panels.append(panel)
+            views.append(view)
+            panel.orderFrontRegardless()
+            if screen == mouseScreen { panel.makeKey() }
         }
+        if !panels.contains(where: \.isKeyWindow) { panels.first?.makeKey() }
+        updateHover(globalPoint: NSEvent.mouseLocation)
     }
 
-    private func refreshWindowList() async {
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            await MainActor.run {
-                // Filter to only include regular windows (exclude system UI and our own window)
-                self.windowList = content.windows.filter { window in
-                    window.isOnScreen &&
-                    window.frame.width > 50 &&
-                    window.frame.height > 50 &&
-                    window.owningApplication?.bundleIdentifier != Bundle.main.bundleIdentifier
-                }
-            }
-        } catch {
-            print("Failed to get window list: \(error)")
+    func updateHover(globalPoint: NSPoint) {
+        let newHover = windows.first { $0.frame.contains(globalPoint) }
+        if newHover?.id != hovered?.id {
+            hovered = newHover
+            views.forEach { $0.needsDisplay = true }
         }
     }
 
-    private func windowAtPoint(_ point: NSPoint) -> SCWindow? {
-        let screenFrame = NSScreen.screens.reduce(NSRect.zero) { result, screen in
-            result.union(screen.frame)
+    func click(globalPoint: NSPoint) {
+        updateHover(globalPoint: globalPoint)
+        if let hovered { finish(hovered) }
+    }
+
+    func cancel() { finish(nil) }
+
+    func makeKey(_ window: NSWindow?) {
+        guard let window, !window.isKeyWindow else { return }
+        window.makeKey()
+    }
+
+    private func finish(_ result: OnScreenWindow?) {
+        guard let completion else { return }
+        self.completion = nil
+        panels.forEach { $0.onKeyDown = nil; $0.orderOut(nil) }
+        NSCursor.arrow.set()
+        DispatchQueue.main.async {
+            completion(result)
+            self.panels.removeAll()
+            self.views.removeAll()
         }
+    }
+}
 
-        // Convert to CG coordinates (flipped Y)
-        let cgPoint = CGPoint(x: point.x, y: screenFrame.height - point.y)
+final class WindowPickerView: NSView {
+    private let screenFrame: NSRect
+    private weak var session: WindowPickerSession?
 
-        for window in windowList {
-            if window.frame.contains(cgPoint) {
-                return window
-            }
-        }
+    init(screenFrame: NSRect, session: WindowPickerSession) {
+        self.screenFrame = screenFrame
+        self.session = session
+        super.init(frame: .zero)
+    }
 
-        return nil
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate],
+                                       owner: self, userInfo: nil))
+        super.updateTrackingAreas()
+    }
+
+    override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
+    override func mouseEntered(with event: NSEvent) { session?.makeKey(window) }
+
+    private func globalPoint(_ event: NSEvent) -> NSPoint {
+        let local = convert(event.locationInWindow, from: nil)
+        return NSPoint(x: local.x + screenFrame.minX, y: local.y + screenFrame.minY)
     }
 
     override func mouseMoved(with event: NSEvent) {
-        let point = event.locationInWindow
-
-        if let window = windowAtPoint(point) {
-            let screenFrame = NSScreen.screens.reduce(NSRect.zero) { result, screen in
-                result.union(screen.frame)
-            }
-
-            // Convert CG rect to NS rect (flip Y)
-            let frame = window.frame
-            let nsRect = NSRect(
-                x: frame.origin.x,
-                y: screenFrame.height - frame.origin.y - frame.height,
-                width: frame.width,
-                height: frame.height
-            )
-
-            overlayView.highlightRect = nsRect
-            overlayView.windowTitle = window.title ?? window.owningApplication?.applicationName ?? "Window"
-            overlayView.needsDisplay = true
-        } else {
-            overlayView.highlightRect = .zero
-            overlayView.windowTitle = nil
-            overlayView.needsDisplay = true
-        }
+        NSCursor.pointingHand.set()
+        session?.updateHover(globalPoint: globalPoint(event))
     }
 
     override func mouseDown(with event: NSEvent) {
-        let point = event.locationInWindow
-
-        NSCursor.pop()
-        self.orderOut(nil)
-
-        if let window = windowAtPoint(point) {
-            // Convert SCWindow to dictionary format for compatibility
-            let windowInfo: [String: Any] = [
-                kCGWindowNumber as String: window.windowID,
-                kCGWindowBounds as String: [
-                    "X": window.frame.origin.x,
-                    "Y": window.frame.origin.y,
-                    "Width": window.frame.width,
-                    "Height": window.frame.height
-                ]
-            ]
-            completion(windowInfo)
-        } else {
-            completion(nil)
-        }
+        session?.click(globalPoint: globalPoint(event))
     }
 
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { // Escape key
-            NSCursor.pop()
-            self.orderOut(nil)
-            completion(nil)
-        }
-    }
-
-    override var canBecomeKey: Bool { true }
-}
-
-class WindowPickerOverlayView: NSView {
-    var highlightRect: NSRect = .zero
-    var windowTitle: String?
+    override func rightMouseDown(with event: NSEvent) { session?.cancel() }
 
     override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
+        NSColor.black.withAlphaComponent(0.12).setFill()
+        bounds.fill()
 
-        // Semi-transparent overlay
-        NSColor.black.withAlphaComponent(0.2).setFill()
-        dirtyRect.fill()
+        guard let hovered = session?.hovered else { return }
+        let local = hovered.frame.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
+        guard local.intersects(bounds) else { return }
 
-        // Highlight the selected window
-        if highlightRect.width > 0 && highlightRect.height > 0 {
-            // Clear the highlight area
-            NSColor.clear.setFill()
-            highlightRect.fill(using: .clear)
+        NSColor.clear.setFill()
+        local.fill(using: .copy)
+        NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+        local.fill()
+        NSColor.controlAccentColor.setStroke()
+        let border = NSBezierPath(rect: local.insetBy(dx: 1.5, dy: 1.5))
+        border.lineWidth = 3
+        border.stroke()
 
-            // Draw highlight border
-            NSColor.systemBlue.setStroke()
-            let path = NSBezierPath(rect: highlightRect)
-            path.lineWidth = 4
-            path.stroke()
-
-            // Inner glow effect
-            NSColor.systemBlue.withAlphaComponent(0.3).setFill()
-            NSBezierPath(rect: highlightRect.insetBy(dx: 2, dy: 2)).fill()
-
-            // Draw window title label
-            if let title = windowTitle {
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 14, weight: .medium),
-                    .foregroundColor: NSColor.white,
-                    .backgroundColor: NSColor.black.withAlphaComponent(0.7)
-                ]
-                let attrString = NSAttributedString(string: " \(title) ", attributes: attrs)
-                let labelSize = attrString.size()
-                let labelRect = NSRect(
-                    x: highlightRect.midX - labelSize.width / 2,
-                    y: highlightRect.maxY + 8,
-                    width: labelSize.width,
-                    height: labelSize.height
-                )
-
-                NSColor.black.withAlphaComponent(0.7).setFill()
-                NSBezierPath(roundedRect: labelRect.insetBy(dx: -4, dy: -2), xRadius: 4, yRadius: 4).fill()
-                attrString.draw(at: NSPoint(x: labelRect.origin.x, y: labelRect.origin.y))
-            }
-        }
+        let name = hovered.title.isEmpty ? hovered.ownerName : "\(hovered.ownerName) — \(hovered.title)"
+        let size = "\(Int(hovered.frame.width)) × \(Int(hovered.frame.height))"
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white]
+        let subAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .foregroundColor: NSColor.white.withAlphaComponent(0.8)]
+        let title = NSAttributedString(string: String(name.prefix(80)), attributes: attrs)
+        let sub = NSAttributedString(string: size, attributes: subAttrs)
+        let w = max(title.size().width, sub.size().width) + 24
+        let h = title.size().height + sub.size().height + 14
+        let visible = local.intersection(bounds)
+        let box = NSRect(x: visible.midX - w / 2, y: visible.midY - h / 2, width: w, height: h)
+        NSColor.black.withAlphaComponent(0.75).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
+        title.draw(at: NSPoint(x: box.midX - title.size().width / 2, y: box.minY + 6 + sub.size().height + 2))
+        sub.draw(at: NSPoint(x: box.midX - sub.size().width / 2, y: box.minY + 6))
     }
 }

@@ -1,401 +1,296 @@
+import Carbon
 import Cocoa
-import ServiceManagement
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
-    private var screenCapture: ScreenCapture!
-    private var hotKeyManager: HotKeyManager!
-    private var timeLapseManager: TimeLapseManager!
-    private var scrollCaptureManager: ScrollCaptureManager!
-    private var launchAtStartupItem: NSMenuItem!
-    private var shortcutWindow: ShortcutRecorderWindow?
-    private var selectionWindow: SelectionWindow!
+    private let statusMenu = NSMenu()
+    private var recordingTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        screenCapture = ScreenCapture()
-        timeLapseManager = TimeLapseManager(screenCapture: screenCapture)
-        scrollCaptureManager = ScrollCaptureManager(screenCapture: screenCapture)
-        timeLapseManager.onStateChange = { [weak self] in
-            self?.setupMenuBar()
+        Logger.shared.log("applicationDidFinishLaunching — screen recording permission: \(Permissions.hasScreenRecording)")
+
+        CaptureEngine.shared.excludedWindowNumbers = { ChromeWindows.windowNumbers }
+
+        HotKeyManager.shared.handler = { action in CaptureCoordinator.shared.perform(action) }
+        HotKeyManager.shared.registerAll()
+        NotificationCenter.default.addObserver(forName: ShortcutStore.didChange, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { HotKeyManager.shared.registerAll() }
         }
-        selectionWindow = SelectionWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-        setupMenuBar()
-        setupHotKeys()
+        // Key names depend on the keyboard layout.
+        DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+                                                            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { NotificationCenter.default.post(name: ShortcutStore.didChange, object: nil) }
+        }
+
+        ScreenRecorder.shared.onStateChange = { [weak self] in self?.updateStatusItem() }
+        TimeLapseManager.shared.onStateChange = { [weak self] in self?.updateStatusItem() }
+
+        setupStatusItem()
+        setupMainMenu()
+        HistoryStore.shared.refreshMissingFiles()
+
+        if !Permissions.hasScreenRecording {
+            // Shows the system prompt once and makes Blink appear in the Screen Recording list.
+            Permissions.requestScreenRecording()
+        }
+        if Settings.showWindowOnLaunch {
+            MainWindowController.shared.show()
+        }
     }
 
-    private func setupMenuBar() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { MainWindowController.shared.show() }
+        return true
+    }
 
-        if let button = statusItem.button {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let recording = ScreenRecorder.shared.state == .recording
+        let timeLapse = TimeLapseManager.shared.state == .recording
+        guard recording || timeLapse else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = recording ? "A screen recording is in progress" : "A time-lapse is in progress"
+        alert.informativeText = recording ? "The recording will be stopped and saved before Blink quits." : "Quitting now discards it."
+        alert.addButton(withTitle: recording ? "Stop & Quit" : "Quit Anyway")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        TimeLapseManager.shared.cancel()
+        if recording {
+            ScreenRecorder.shared.stopAndWait { NSApp.reply(toApplicationShouldTerminate: true) }
+            return .terminateLater
+        }
+        return .terminateNow
+    }
+
+    // MARK: - Status item
+
+    private func setupStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusMenu.delegate = self
+        updateStatusItem()
+    }
+
+    private func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        recordingTimer?.invalidate()
+        recordingTimer = nil
+
+        switch (ScreenRecorder.shared.state, TimeLapseManager.shared.state) {
+        case (.recording, _):
+            // One click stops the recording.
+            button.image = tinted("stop.circle.fill", .systemRed)
+            statusItem.menu = nil
+            button.target = self
+            button.action = #selector(stopRecording)
+            updateRecordingTitle()
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateRecordingTitle() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            recordingTimer = t
+        case (_, .recording):
+            button.image = tinted("timelapse", .systemRed)
+            button.title = ""
+            statusItem.menu = statusMenu
+        case (.starting, _), (.finishing, _), (_, .processing):
+            button.image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Working")
+            button.title = ""
+            statusItem.menu = statusMenu
+        default:
             button.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Blink")
-        }
-
-        let menu = NSMenu()
-        let shortcuts = ShortcutManager.shared
-
-        let fullScreenItem = NSMenuItem(title: "Capture Full Screen", action: #selector(captureFullScreen), keyEquivalent: "")
-        fullScreenItem.keyEquivalent = ""
-        menu.addItem(fullScreenItem)
-
-        let areaItem = NSMenuItem(title: "Capture Area", action: #selector(captureArea), keyEquivalent: "")
-        menu.addItem(areaItem)
-
-        let windowItem = NSMenuItem(title: "Capture Window", action: #selector(captureWindow), keyEquivalent: "")
-        menu.addItem(windowItem)
-
-        let scrollWindowItem = NSMenuItem(title: "Capture Scrolling Window", action: #selector(captureScrollingWindow), keyEquivalent: "")
-        menu.addItem(scrollWindowItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        // Time-Lapse action item
-        switch timeLapseManager.state {
-        case .idle:
-            menu.addItem(NSMenuItem(title: "Start Time-Lapse", action: #selector(startTimeLapse), keyEquivalent: ""))
-        case .recording:
-            menu.addItem(NSMenuItem(title: "Stop Time-Lapse (recording...)", action: #selector(stopTimeLapse), keyEquivalent: ""))
-        case .processing:
-            let processingItem = NSMenuItem(title: "Time-Lapse (processing...)", action: nil, keyEquivalent: "")
-            processingItem.isEnabled = false
-            menu.addItem(processingItem)
-        }
-
-        menu.addItem(NSMenuItem.separator())
-
-        // Shortcuts submenu
-        let shortcutsItem = NSMenuItem(title: "Shortcuts", action: nil, keyEquivalent: "")
-        let shortcutsMenu = NSMenu()
-
-        let fullScreenShortcutItem = NSMenuItem(
-            title: "Full Screen: \(shortcuts.fullScreen.displayString)",
-            action: #selector(setFullScreenShortcut),
-            keyEquivalent: ""
-        )
-        shortcutsMenu.addItem(fullScreenShortcutItem)
-
-        let areaShortcutItem = NSMenuItem(
-            title: "Area: \(shortcuts.area.displayString)",
-            action: #selector(setAreaShortcut),
-            keyEquivalent: ""
-        )
-        shortcutsMenu.addItem(areaShortcutItem)
-
-        let windowShortcutItem = NSMenuItem(
-            title: "Window: \(shortcuts.window.displayString)",
-            action: #selector(setWindowShortcut),
-            keyEquivalent: ""
-        )
-        shortcutsMenu.addItem(windowShortcutItem)
-
-        let scrollWindowShortcutItem = NSMenuItem(
-            title: "Scrolling Window: \(shortcuts.scrollWindow.displayString)",
-            action: #selector(setScrollWindowShortcut),
-            keyEquivalent: ""
-        )
-        shortcutsMenu.addItem(scrollWindowShortcutItem)
-
-        shortcutsMenu.addItem(NSMenuItem.separator())
-
-        let resetShortcutsItem = NSMenuItem(
-            title: "Reset to Defaults",
-            action: #selector(resetShortcuts),
-            keyEquivalent: ""
-        )
-        shortcutsMenu.addItem(resetShortcutsItem)
-
-        shortcutsItem.submenu = shortcutsMenu
-        menu.addItem(shortcutsItem)
-
-        // Save Location submenu
-        let saveLocationItem = NSMenuItem(title: "Save Location", action: nil, keyEquivalent: "")
-        let saveLocationMenu = NSMenu()
-
-        let currentLocationItem = NSMenuItem(title: currentSaveLocationName, action: nil, keyEquivalent: "")
-        currentLocationItem.isEnabled = false
-        saveLocationMenu.addItem(currentLocationItem)
-        saveLocationMenu.addItem(NSMenuItem.separator())
-        saveLocationMenu.addItem(NSMenuItem(title: "Choose Folder...", action: #selector(chooseSaveLocation), keyEquivalent: ""))
-        saveLocationMenu.addItem(NSMenuItem(title: "Reset to Desktop", action: #selector(resetSaveLocation), keyEquivalent: ""))
-
-        saveLocationItem.submenu = saveLocationMenu
-        menu.addItem(saveLocationItem)
-
-        // Time-Lapse Frequency submenu
-        let frequencyItem = NSMenuItem(title: "Time-Lapse Frequency", action: nil, keyEquivalent: "")
-        let frequencyMenu = NSMenu()
-        let currentInterval = timeLapseManager.interval
-
-        let freq1s = NSMenuItem(title: "Every 1 Second", action: #selector(setTimeLapseInterval1s), keyEquivalent: "")
-        freq1s.state = currentInterval == 1.0 ? .on : .off
-        frequencyMenu.addItem(freq1s)
-
-        let freq5s = NSMenuItem(title: "Every 5 Seconds", action: #selector(setTimeLapseInterval5s), keyEquivalent: "")
-        freq5s.state = currentInterval == 5.0 ? .on : .off
-        frequencyMenu.addItem(freq5s)
-
-        let freq10s = NSMenuItem(title: "Every 10 Seconds", action: #selector(setTimeLapseInterval10s), keyEquivalent: "")
-        freq10s.state = currentInterval == 10.0 ? .on : .off
-        frequencyMenu.addItem(freq10s)
-
-        frequencyItem.submenu = frequencyMenu
-        menu.addItem(frequencyItem)
-
-        launchAtStartupItem = NSMenuItem(title: "Launch at Startup", action: #selector(toggleLaunchAtStartup), keyEquivalent: "")
-        launchAtStartupItem.state = isLaunchAtStartupEnabled ? .on : .off
-        menu.addItem(launchAtStartupItem)
-
-        menu.addItem(NSMenuItem.separator())
-
-        menu.addItem(NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "q"))
-
-        statusItem.menu = menu
-    }
-
-    // MARK: - Shortcuts
-
-    @objc private func setFullScreenShortcut() {
-        let current = ShortcutManager.shared.fullScreen
-        shortcutWindow = ShortcutRecorderWindow(title: "Full Screen", currentShortcut: current) { [weak self] newShortcut in
-            if let shortcut = newShortcut {
-                ShortcutManager.shared.fullScreen = shortcut
-                self?.setupHotKeys()
-                self?.setupMenuBar()
-            }
-            self?.shortcutWindow = nil
-        }
-        shortcutWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    @objc private func setAreaShortcut() {
-        let current = ShortcutManager.shared.area
-        shortcutWindow = ShortcutRecorderWindow(title: "Area", currentShortcut: current) { [weak self] newShortcut in
-            if let shortcut = newShortcut {
-                ShortcutManager.shared.area = shortcut
-                self?.setupHotKeys()
-                self?.setupMenuBar()
-            }
-            self?.shortcutWindow = nil
-        }
-        shortcutWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    @objc private func setWindowShortcut() {
-        let current = ShortcutManager.shared.window
-        shortcutWindow = ShortcutRecorderWindow(title: "Window", currentShortcut: current) { [weak self] newShortcut in
-            if let shortcut = newShortcut {
-                ShortcutManager.shared.window = shortcut
-                self?.setupHotKeys()
-                self?.setupMenuBar()
-            }
-            self?.shortcutWindow = nil
-        }
-        shortcutWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    @objc private func setScrollWindowShortcut() {
-        let current = ShortcutManager.shared.scrollWindow
-        shortcutWindow = ShortcutRecorderWindow(title: "Scrolling Window", currentShortcut: current) { [weak self] newShortcut in
-            if let shortcut = newShortcut {
-                ShortcutManager.shared.scrollWindow = shortcut
-                self?.setupHotKeys()
-                self?.setupMenuBar()
-            }
-            self?.shortcutWindow = nil
-        }
-        shortcutWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    @objc private func resetShortcuts() {
-        ShortcutManager.shared.resetToDefaults()
-        setupHotKeys()
-        setupMenuBar()
-    }
-
-    private func setupHotKeys() {
-        hotKeyManager = HotKeyManager()
-
-        let shortcuts = ShortcutManager.shared
-
-        hotKeyManager.register(
-            keyCode: shortcuts.fullScreen.keyCode,
-            modifiers: HotKeyManager.Modifiers(rawValue: shortcuts.fullScreen.modifiers)
-        ) { [weak self] in
-            self?.captureFullScreen()
-        }
-
-        hotKeyManager.register(
-            keyCode: shortcuts.area.keyCode,
-            modifiers: HotKeyManager.Modifiers(rawValue: shortcuts.area.modifiers)
-        ) { [weak self] in
-            self?.captureArea()
-        }
-
-        hotKeyManager.register(
-            keyCode: shortcuts.window.keyCode,
-            modifiers: HotKeyManager.Modifiers(rawValue: shortcuts.window.modifiers)
-        ) { [weak self] in
-            self?.captureWindow()
-        }
-
-        hotKeyManager.register(
-            keyCode: shortcuts.scrollWindow.keyCode,
-            modifiers: HotKeyManager.Modifiers(rawValue: shortcuts.scrollWindow.modifiers)
-        ) { [weak self] in
-            self?.captureScrollingWindow()
+            button.title = ""
+            statusItem.menu = statusMenu
         }
     }
 
-    // MARK: - Launch at Startup
-
-    private var isLaunchAtStartupEnabled: Bool {
-        SMAppService.mainApp.status == .enabled
+    private func updateRecordingTitle() {
+        guard let start = ScreenRecorder.shared.startDate else { return }
+        let s = Int(Date().timeIntervalSince(start))
+        statusItem.button?.title = String(format: " %d:%02d", s / 60, s % 60)
+        statusItem.button?.imagePosition = .imageLeading
     }
 
-    @objc private func toggleLaunchAtStartup() {
-        do {
-            if isLaunchAtStartupEnabled {
-                try SMAppService.mainApp.unregister()
-                launchAtStartupItem.state = .off
-            } else {
-                try SMAppService.mainApp.register()
-                launchAtStartupItem.state = .on
-            }
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "Failed to update startup setting"
-            alert.informativeText = error.localizedDescription
-            alert.alertStyle = .warning
-            alert.runModal()
-        }
+    private func tinted(_ symbol: String, _ color: NSColor) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(paletteColors: [color])
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        image?.isTemplate = false
+        return image
     }
 
-    // MARK: - Save Location
+    @objc private func stopRecording() { ScreenRecorder.shared.stop() }
 
-    private var currentSaveLocationName: String {
-        if let bookmark = UserDefaults.standard.data(forKey: "saveLocationBookmark"),
-           let url = resolveBookmark(bookmark) {
-            return url.lastPathComponent
-        }
-        return "Desktop"
-    }
+    /// Rebuilt each time the menu opens, so it always reflects current state.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusMenu else { return }
+        menu.removeAllItems()
 
-    private func resolveBookmark(_ bookmark: Data) -> URL? {
-        var isStale = false
-        guard let url = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale) else {
-            return nil
-        }
-        if isStale {
-            if let newBookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
-                UserDefaults.standard.set(newBookmark, forKey: "saveLocationBookmark")
+        for action in CaptureAction.allCases {
+            let item = menu.addItem(withTitle: action.title, action: #selector(menuCapture(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action.rawValue
+            item.image = NSImage(systemSymbolName: action.symbolName, accessibilityDescription: nil)
+            if let shortcut = ShortcutStore.shared.shortcut(for: action), !shortcut.keyEquivalent.isEmpty {
+                item.keyEquivalent = shortcut.keyEquivalent
+                item.keyEquivalentModifierMask = shortcut.cocoaModifiers
             }
         }
-        return url
-    }
 
-    @objc private func chooseSaveLocation() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.message = "Choose where to save screenshots"
-        panel.prompt = "Select"
+        let timer = NSMenuItem(title: "Capture Area with Timer", action: nil, keyEquivalent: "")
+        timer.image = NSImage(systemSymbolName: "timer", accessibilityDescription: nil)
+        let timerMenu = NSMenu()
+        for seconds in [3, 5, 10] {
+            let item = timerMenu.addItem(withTitle: "\(seconds) Seconds", action: #selector(menuTimedCapture(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = seconds
+        }
+        timerMenu.addItem(.separator())
+        for seconds in [5, 10] {
+            let item = timerMenu.addItem(withTitle: "Full Screen in \(seconds) Seconds", action: #selector(menuTimedFullScreen(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = seconds
+        }
+        timer.submenu = timerMenu
+        menu.addItem(timer)
 
-        if panel.runModal() == .OK, let url = panel.url {
-            if let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
-                UserDefaults.standard.set(bookmark, forKey: "saveLocationBookmark")
-                setupMenuBar()
+        menu.addItem(.separator())
+        let tl = TimeLapseManager.shared
+        let tlItem: NSMenuItem
+        switch tl.state {
+        case .idle: tlItem = NSMenuItem(title: "Start Time-Lapse", action: #selector(toggleTimeLapse), keyEquivalent: "")
+        case .recording: tlItem = NSMenuItem(title: "Stop Time-Lapse (\(tl.frameCount) frames)", action: #selector(toggleTimeLapse), keyEquivalent: "")
+        case .processing: tlItem = NSMenuItem(title: "Saving Time-Lapse…", action: nil, keyEquivalent: "")
+        }
+        tlItem.target = self
+        tlItem.image = NSImage(systemSymbolName: "timelapse", accessibilityDescription: nil)
+        menu.addItem(tlItem)
+
+        let recent = HistoryStore.shared.items.prefix(6)
+        if !recent.isEmpty {
+            menu.addItem(.separator())
+            let recentItem = NSMenuItem(title: "Recent Captures", action: nil, keyEquivalent: "")
+            recentItem.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
+            let sub = NSMenu()
+            for capture in recent {
+                let item = sub.addItem(withTitle: capture.fileURL.lastPathComponent, action: #selector(openRecent(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = capture.id.uuidString
+                if capture.kind == .video {
+                    item.image = NSImage(systemSymbolName: "film", accessibilityDescription: nil)
+                } else if let thumb = HistoryStore.shared.thumbnail(for: capture, maxPixel: 120) {
+                    let size = NSSize(width: 40, height: 40 * thumb.size.height / max(thumb.size.width, 1))
+                    let small = NSImage(size: size, flipped: false) { rect in thumb.draw(in: rect); return true }
+                    item.image = small
+                }
             }
+            recentItem.submenu = sub
+            menu.addItem(recentItem)
+        }
+        if PinManager.shared.count > 0 {
+            let item = menu.addItem(withTitle: "Close All Pinned Images", action: #selector(closePins), keyEquivalent: "")
+            item.target = self
+        }
+
+        menu.addItem(.separator())
+        add(to: menu, "Open Blink…", "macwindow", #selector(openMainWindow), key: "o")
+        add(to: menu, "Open Screenshots Folder", "folder", #selector(openFolder))
+        add(to: menu, "Settings…", "gearshape", #selector(openSettings), key: ",")
+        menu.addItem(.separator())
+        add(to: menu, "Quit Blink", "power", #selector(quit), key: "q")
+    }
+
+    @discardableResult
+    private func add(to menu: NSMenu, _ title: String, _ symbol: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        item.target = self
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        return item
+    }
+
+    // MARK: - Actions
+
+    @objc private func menuCapture(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let action = CaptureAction(rawValue: raw) else { return }
+        // Let the menu close before overlays appear / pixels are grabbed.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { CaptureCoordinator.shared.perform(action) }
+    }
+
+    @objc private func menuTimedCapture(_ sender: NSMenuItem) {
+        CaptureCoordinator.shared.perform(.area, delay: sender.tag)
+    }
+
+    @objc private func menuTimedFullScreen(_ sender: NSMenuItem) {
+        CaptureCoordinator.shared.perform(.fullScreen, delay: sender.tag)
+    }
+
+    @objc private func toggleTimeLapse() {
+        switch TimeLapseManager.shared.state {
+        case .idle: TimeLapseManager.shared.start()
+        case .recording: TimeLapseManager.shared.stop()
+        case .processing: break
         }
     }
 
-    @objc private func resetSaveLocation() {
-        UserDefaults.standard.removeObject(forKey: "saveLocationBookmark")
-        setupMenuBar()
+    @objc private func openRecent(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let item = HistoryStore.shared.items.first(where: { $0.id.uuidString == id }) else { return }
+        if item.kind == .image { EditorWindowController.open(item: item) } else { NSWorkspace.shared.open(item.fileURL) }
     }
 
-    // MARK: - Time-Lapse
+    @objc private func closePins() { PinManager.shared.closeAll() }
+    @objc func openMainWindow() { MainWindowController.shared.show() }
+    @objc private func openFolder() { NSWorkspace.shared.open(Settings.saveDirectory) }
+    @objc func openSettings() { SettingsWindowController.shared.show() }
+    @objc private func quit() { NSApp.terminate(nil) }
 
-    @objc private func startTimeLapse() {
-        timeLapseManager.start()
-    }
+    // MARK: - Main menu (visible while a Blink window is open; also enables ⌘C/⌘V/⌘Z in text fields)
 
-    @objc private func stopTimeLapse() {
-        timeLapseManager.stop()
-    }
+    private func setupMainMenu() {
+        let main = NSMenu()
 
-    @objc private func setTimeLapseInterval1s() {
-        timeLapseManager.interval = 1.0
-        setupMenuBar()
-    }
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About Blink", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Blink", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Quit Blink", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
 
-    @objc private func setTimeLapseInterval5s() {
-        timeLapseManager.interval = 5.0
-        setupMenuBar()
-    }
+        let fileItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(withTitle: "Open Blink Window", action: #selector(openMainWindow), keyEquivalent: "0").target = self
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileItem.submenu = fileMenu
+        main.addItem(fileItem)
 
-    @objc private func setTimeLapseInterval10s() {
-        timeLapseManager.interval = 10.0
-        setupMenuBar()
-    }
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        main.addItem(editItem)
 
-    // MARK: - Capture Actions
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
+        NSApp.windowsMenu = windowMenu
 
-    @objc private func captureFullScreen() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.screenCapture.captureFullScreen()
-        }
-    }
-
-    @objc private func captureArea() {
-        selectionWindow.beginSelection { [weak self] rect in
-            guard let rect = rect else { return }
-            self?.screenCapture.captureArea(rect)
-        }
-    }
-
-    @objc private func captureWindow() {
-        let windowPicker = WindowPicker { [weak self] windowInfo in
-            guard let windowInfo = windowInfo else { return }
-            self?.screenCapture.captureWindow(windowInfo)
-        }
-        windowPicker.beginSelection()
-    }
-
-    @objc private func captureScrollingWindow() {
-        let windowPicker = WindowPicker { [weak self] windowInfo in
-            guard let windowInfo = windowInfo,
-                  let windowID = windowInfo[kCGWindowNumber as String] as? CGWindowID,
-                  let bounds = windowInfo[kCGWindowBounds as String] as? [String: CGFloat] else {
-                return
-            }
-            let windowFrame = CGRect(
-                x: bounds["X"] ?? 0,
-                y: bounds["Y"] ?? 0,
-                width: bounds["Width"] ?? 0,
-                height: bounds["Height"] ?? 0
-            )
-            self?.scrollCaptureManager.captureScrollingWindow(windowID: windowID, windowFrame: windowFrame)
-        }
-        windowPicker.beginSelection()
-    }
-
-    @objc private func quitApp() {
-        if timeLapseManager.state == .recording {
-            let alert = NSAlert()
-            alert.messageText = "Time-Lapse in Progress"
-            alert.informativeText = "A time-lapse is currently recording. Quitting will discard the captured frames."
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Quit Anyway")
-            alert.addButton(withTitle: "Cancel")
-            if alert.runModal() != .alertFirstButtonReturn {
-                return
-            }
-            timeLapseManager.cancel()
-        }
-        NSApplication.shared.terminate(nil)
+        NSApp.mainMenu = main
     }
 }
