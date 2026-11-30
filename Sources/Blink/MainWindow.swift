@@ -123,15 +123,17 @@ struct MainView: View {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.title2)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Screen Recording permission is required").font(.headline)
-                Text("Enable Blink under Privacy & Security → Screen & System Audio Recording, then reopen Blink.")
+                Text("Turn on Blink under Privacy & Security → Screen & System Audio Recording, then relaunch Blink. macOS applies the permission only after a restart.")
                     .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Button("Grant Access") {
+            Button("Open Settings") {
                 Permissions.requestScreenRecording()
                 Permissions.openScreenRecordingSettings()
             }
-            .buttonStyle(.borderedProminent)
+            Button("Relaunch Blink") { Permissions.relaunch() }
+                .buttonStyle(.borderedProminent)
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.orange.opacity(0.12)))

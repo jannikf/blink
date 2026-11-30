@@ -262,6 +262,9 @@ private struct AboutSettings: View {
                         Permissions.requestScreenRecording()
                         Permissions.openScreenRecordingSettings()
                     }
+                    if !hasPermission {
+                        Button("Relaunch Blink") { Permissions.relaunch() }
+                    }
                 }
             }
             Section("Troubleshooting") {

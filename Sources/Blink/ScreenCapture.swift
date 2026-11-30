@@ -28,6 +28,25 @@ enum Permissions {
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
         NSWorkspace.shared.open(url)
     }
+
+    /// macOS only applies a newly granted Screen Recording permission to a fresh process,
+    /// so offer to restart Blink after the user has switched it on.
+    @MainActor
+    static func relaunch() {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let path = Bundle.main.bundlePath
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"", path]
+        do {
+            try task.run()
+            Logger.shared.log("Relaunching to pick up Screen Recording permission")
+            NSApp.terminate(nil)
+        } catch {
+            Logger.shared.error("Relaunch failed: \(error)")
+            Notifier.showError("Could not restart Blink. Quit it and open it again.")
+        }
+    }
 }
 
 // MARK: - Geometry helpers

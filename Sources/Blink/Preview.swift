@@ -109,17 +109,24 @@ enum Notifier {
             Blink needs Screen Recording permission to take screenshots.
 
             Open System Settings → Privacy & Security → Screen & System Audio Recording, \
-            enable Blink, then quit and reopen Blink.
+            turn on Blink, then click Relaunch Blink. macOS applies the permission only after a restart.
 
-            Tip: if Blink is already listed and enabled but still can't capture, remove it with \
-            the “–” button and add it again. Rebuilding an unsigned app invalidates the permission.
+            Tip: if Blink is already listed and switched on but still can't capture, remove it with \
+            the “–” button, then relaunch Blink and turn it on again.
             """
             alert.addButton(withTitle: "Open System Settings")
+            alert.addButton(withTitle: "Relaunch Blink")
             alert.addButton(withTitle: "Cancel")
             NSApp.activate()
-            if alert.runModal() == .alertFirstButtonReturn {
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
                 Permissions.requestScreenRecording()
                 Permissions.openScreenRecordingSettings()
+            case .alertSecondButtonReturn:
+                alertVisible = false
+                Permissions.relaunch()
+                return
+            default: break
             }
             alertVisible = false
         } }
