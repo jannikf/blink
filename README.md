@@ -122,7 +122,10 @@ signs it with the Developer ID certificate, notarizes it with Apple and publishe
 it up through the built-in updater. The secrets it needs are listed at the top of
 `.github/workflows/release.yml`.
 
-To build a release locally instead: `scripts/release.sh 2.2.0` (output in `dist/`).
+To build a release locally instead: `scripts/release.sh 2.2.0` (output in `dist/`). It needs Python 3.10
+or later (`brew install python`).
+
+To preview the installer window: `./build.sh && scripts/make-dmg.sh Blink .build/preview.dmg && open .build/preview.dmg`.
 
 ### Troubleshooting
 
@@ -155,7 +158,10 @@ Sources/Blink/
 ├── Updater.swift                   Self-updater (GitHub Releases, signature-checked)
 └── …                               Theme, logo, settings storage, logging
 scripts/release.sh                  Signed + notarized release build
+scripts/make-dmg.sh                 Installer disk image (layout in dmg-settings.py)
+scripts/make-dmg-background.swift   Regenerates the installer background
 scripts/make-icon.swift             Regenerates the app icon from BlinkLogo.swift
 ```
 
 To regenerate the artwork: `mkdir -p .build && swiftc Sources/Blink/BlinkLogo.swift scripts/make-icon.swift -o .build/make-icon && .build/make-icon`.
+For the installer background, do the same with `make-dmg-background` in place of `make-icon`.

@@ -6,7 +6,7 @@
 #
 # Produces dist/Blink-2.1.0.dmg and dist/Blink-2.1.0.zip, both notarized and stapled.
 #
-# Needs a "Developer ID Application" identity in the keychain, plus notarization credentials,
+# Needs Python 3.10+ (for scripts/make-dmg.sh), a "Developer ID Application" identity in the keychain, plus notarization credentials,
 # either as an App Store Connect API key:
 #   NOTARY_KEY_PATH=/path/AuthKey_XXXX.p8  NOTARY_KEY_ID=XXXX  NOTARY_ISSUER_ID=uuid
 # or as a saved notarytool profile (one-time setup, stored in the keychain):
@@ -40,12 +40,8 @@ mkdir -p "$DIST"
 BLINK_SIGN_IDENTITY="$IDENTITY" BLINK_VERSION="$VERSION" BLINK_RELEASE=1 ./build.sh
 codesign --verify --strict --verbose=2 Blink.app
 
-# 2. Disk image with a drag-to-Applications link.
-STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
-ditto Blink.app "$STAGE/Blink.app"
-ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname "Blink $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+# 2. Disk image with the illustrated drag-to-Applications window.
+scripts/make-dmg.sh "Blink $VERSION" "$DMG"
 codesign --force --timestamp --sign "$IDENTITY" "$DMG"
 
 notarize() {
