@@ -33,6 +33,14 @@ jobs:
           plutil -lint Blink.app/Contents/Info.plist
           test -x Blink.app/Contents/MacOS/Blink
 
+      - name: Check disk image
+        run: |
+          scripts/make-dmg.sh Blink "$RUNNER_TEMP/Blink.dmg"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/Blink.dmg"
+          codesign --verify --strict "$RUNNER_TEMP/dmg/Blink.app"
+          test -f "$RUNNER_TEMP/dmg/.background.tiff"
+          hdiutil detach -quiet "$RUNNER_TEMP/dmg"
+
       - name: Package
         run: ditto -c -k --keepParent Blink.app Blink.zip
 
